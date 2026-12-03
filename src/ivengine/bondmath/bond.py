@@ -28,6 +28,11 @@ def quasi_coupon_before(d: dt.date, step: int, eom: bool) -> dt.date:
     return shift_months(d, -step, eom and is_month_end(d))
 
 
+def quasi_coupon_after(d: dt.date, step: int, eom: bool) -> dt.date:
+    """The notional coupon date one coupon period after ``d`` (same QuantLib month-end rule)."""
+    return shift_months(d, step, eom and is_month_end(d))
+
+
 def _require_date(name: str, value: object) -> dt.date:
     # datetime.datetime is a subclass of date; reject it so time-of-day never leaks into day counts.
     if not isinstance(value, dt.date) or isinstance(value, dt.datetime):
@@ -108,6 +113,11 @@ class FixedRateBond:
         q = quasi_coupon_before(c_1); if q <= issue the period is a short stub with reference
         period (q, c_1). If q > issue (possible only when ``eom`` snaps q to a month end), it is
         a long first period: reference periods (p, q) and (q, c_1) with p = quasi_coupon_before(q).
+
+        A bond whose only period is irregular has that period treated as an irregular last period
+        too, as in QuantLib: the reference end is the notional coupon issue + 12/f months (month
+        end if ``eom`` is set and the issue date is a month end), not the maturity. That notional
+        date is never before the maturity, so (q, notional end) always covers the period.
         """
         dates = self.schedule
         step = 12 // self.freq
@@ -118,16 +128,19 @@ class FixedRateBond:
         for k in range(1, n + 1):
             start, end = dates[k - 1], dates[k]
             ref_start = start
+            ref_end = end
             ref_prior: dt.date | None = None
             if k == 1 and not first_is_regular:
                 ref_start = quasi_coupon_before(end, step, self.eom)
                 if ref_start > start:
                     ref_prior = quasi_coupon_before(ref_start, step, self.eom)
+                if n == 1:
+                    ref_end = quasi_coupon_after(start, step, self.eom)
             yf = year_fraction(
-                self.day_count, start, end, ref_start, end, self.freq, ref_prior=ref_prior
+                self.day_count, start, end, ref_start, ref_end, self.freq, ref_prior=ref_prior
             )
             amount = self.face * self.coupon_rate * yf
-            out.append(CouponPeriod(start, end, ref_start, end, yf, amount, ref_prior))
+            out.append(CouponPeriod(start, end, ref_start, ref_end, yf, amount, ref_prior))
         return tuple(out)
 
     def validate_settlement(self, settlement: dt.date) -> dt.date:

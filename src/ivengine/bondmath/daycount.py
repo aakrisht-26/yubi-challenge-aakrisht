@@ -9,9 +9,13 @@ Supported conventions (names are parsed case-insensitively, nothing else is acce
   yf = (360 (Y2 - Y1) + 30 (M2 - M1) + (D2 - D1)) / 360.
 - ``30E/360``: Eurobond basis, identical to QuantLib ``Thirty360(European)``.
   D1 = 31 -> 30, D2 = 31 -> 30, same formula as above.
-- ``ACT/ACT-ICMA``: yf = days(d1, d2) / (f * days(ref_start, ref_end)), where the reference
-  period is the coupon period (or quasi-coupon period for a stub) of a bond paying f coupons per
-  year. The interval [d1, d2] must lie inside one reference period, except for a long first
+- ``ACT/ACT-ICMA``: yf = days(d1, d2) / (n * days(ref_start, ref_end)), where the reference
+  period is the coupon period (or quasi-coupon period for a stub) and n is the number of coupons
+  per year implied by its length, as in QuantLib 1.44 ``ActualActual(ISMA, schedule)``:
+  n = lround(12 / lround(12 * days(ref_start, ref_end) / 365)), with lround rounding halves away
+  from zero. For any reference period of 12/f months n equals f. A reference period shorter than
+  16 days uses n = 1 and days(d1, d1 + 1 year) instead (QuantLib's short-period rule).
+  The interval [d1, d2] must lie inside one reference period, except for a long first
   period: when ``ref_prior`` (the quasi-coupon date before ``ref_start``) is given, the part of
   [d1, d2] before ``ref_start`` is measured in (ref_prior, ref_start) and the rest in
   (ref_start, ref_end), and the two fractions are added (QuantLib ``ActualActual(ISMA,
@@ -23,6 +27,7 @@ Supported conventions (names are parsed case-insensitively, nothing else is acce
 from __future__ import annotations
 
 import datetime as dt
+import math
 from enum import Enum
 
 
@@ -60,6 +65,31 @@ def _thirty_360_days(d1: dt.date, d2: dt.date, european: bool) -> int:
     if dd2 == 31 and (european or dd1 >= 30):
         dd2 = 30
     return 360 * (d2.year - d1.year) + 30 * (d2.month - d1.month) + (dd2 - dd1)
+
+
+def _lround(x: float) -> int:
+    """C ``lround``: nearest integer, halves away from zero (Python's round() is half-to-even)."""
+    return math.floor(abs(x) + 0.5) * (1 if x >= 0 else -1)
+
+
+def _icma_fraction(d1: dt.date, d2: dt.date, ref_start: dt.date, ref_end: dt.date) -> float:
+    """QuantLib 1.44 ``yearFractionWithReferenceDates`` for ActualActual ISMA."""
+    ref_days = (ref_end - ref_start).days
+    if ref_days < 16:
+        coupons_per_year = 1
+        ref_days = (shift_years(d1, 1) - d1).days
+    else:
+        months = _lround(12 * ref_days / 365.0)
+        coupons_per_year = _lround(12.0 / months)
+    return (d2 - d1).days / (ref_days * coupons_per_year)
+
+
+def shift_years(d: dt.date, years: int) -> dt.date:
+    """``d`` plus whole years; Feb 29 becomes Feb 28 in a non-leap target year."""
+    try:
+        return d.replace(year=d.year + years)
+    except ValueError:
+        return d.replace(year=d.year + years, day=28)
 
 
 def day_count_days(day_count: DayCount, d1: dt.date, d2: dt.date) -> int:
@@ -115,5 +145,5 @@ def year_fraction(
                 f"ACT/ACT-ICMA interval {d1} to {d2} is not inside the reference period "
                 f"{ref_start} to {ref_end} (a long first period needs ref_prior)"
             )
-        return (d2 - d1).days / (freq * (ref_end - ref_start).days)
+        return _icma_fraction(d1, d2, ref_start, ref_end)
     raise ValueError(f"unsupported day_count {day_count!r}")  # pragma: no cover
