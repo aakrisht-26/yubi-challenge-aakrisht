@@ -1,0 +1,4 @@
+isin,issuer_id,sector,seniority,coupon_rate,coupon_freq,day_count,issue_date,maturity_date,face_value,issue_size,eom
+INE001A07011,ISS001,PSU,senior_unsecured,0.0745,1,ACT/365F,2022-03-15,2032-03-15,100000,1500,true
+INE002B07022,ISS002,NBFC,senior_secured,0.0890,2,ACT/ACT-ICMA,2023-06-30,2028-06-30,100000,250,true
+INE002B08033,ISS002,NBFC,subordinated,0.0975,12,30/360,2024-01-31,2034-01-31,100000,75,false
