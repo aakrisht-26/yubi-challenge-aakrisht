@@ -21,6 +21,7 @@ import re
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from ivengine.bondmath import DayCount
@@ -397,7 +398,7 @@ def _quarantine_trades(
         keep.append(reason is None)
         if reason is not None:
             quarantined.append(QuarantinedRecord(TRADES_FILE, int(line), str(trade_id), reason))
-    return trades[keep], quarantined
+    return trades.loc[np.asarray(keep, dtype=bool)], quarantined
 
 
 def load_market_data(directory: str | Path) -> tuple[MarketData, DataQualityReport]:
