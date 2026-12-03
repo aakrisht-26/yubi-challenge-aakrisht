@@ -254,7 +254,7 @@ def test_clean_price_below_minus_accrued_raises() -> None:
             lambda: year_fraction(
                 DayCount.ACT_ACT_ICMA, D(2025, 1, 1), D(2025, 9, 1), D(2025, 1, 1), D(2025, 7, 1), 2
             ),
-            "long stubs are not supported",
+            "a long first period needs ref_prior",
         ),
         (
             lambda: year_fraction(

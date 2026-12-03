@@ -1,12 +1,15 @@
 """IVE bond math agrees with QuantLib 1.44 on seeded random bonds across all conventions.
 
-QuantLib is the reference. Two documented QuantLib ACT/ACT-ICMA stub behaviours are excluded
-from the random comparison (see ``harness.quantlib_quirk``) and pinned by dedicated tests below.
+QuantLib is the reference. One documented QuantLib ACT/ACT-ICMA behaviour (single-period stub
+bonds, see ``harness.quantlib_quirk``) is excluded from the random comparison and pinned by a
+dedicated test below. EOM bonds whose first coupon is a month end are covered by a targeted
+sample that includes long first periods.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+from collections import Counter
 
 import pytest
 
@@ -18,8 +21,6 @@ import qlref
 from ivengine.bondmath import (
     DayCount,
     FixedRateBond,
-    accrued_interest,
-    clean_price,
 )
 
 pytestmark = pytest.mark.parity
@@ -69,7 +70,7 @@ def test_excluded_quirk_cases_are_a_small_fraction(report: harness.ParityReport)
     assert sum(report.excluded.values()) <= 0.02 * report.total
 
 
-# --- documented QuantLib ACT/ACT-ICMA stub behaviours ------------------------------------------
+# --- documented QuantLib ACT/ACT-ICMA single-period stub behaviour ----------------------------
 
 
 def _ql_first_coupon_accrual(bond: FixedRateBond) -> float:
@@ -92,29 +93,28 @@ def test_single_period_icma_stub_uses_icma_reference_period_not_quantlib_notiona
     assert _ql_first_coupon_accrual(bond) == pytest.approx(355 / 375, abs=1e-15)
 
 
-def test_eom_icma_stub_keeps_maturity_eom_rule_not_quantlib_month_end_snap() -> None:
-    # Maturity 2030-03-30 (not a month end), eom=True, semiannual, first coupon 2025-09-30
-    # (a month end). Our quasi-coupon start is 2025-03-30; QuantLib snaps it to 2025-03-31.
-    bond = FixedRateBond(
-        0.05, 2, DayCount.ACT_ACT_ICMA, dt.date(2025, 4, 15), dt.date(2030, 3, 30), eom=True
-    )
-    assert harness.quantlib_quirk(bond) == "eom quasi-coupon"
-    period = bond.periods[0]
-    assert period.ref_start == dt.date(2025, 3, 30)
-    assert period.year_fraction == pytest.approx(168 / (2 * 184), abs=1e-15)
-    assert _ql_first_coupon_accrual(bond) == pytest.approx(168 / (2 * 183), abs=1e-15)
+# --- EOM quasi-coupon dates (formerly a documented difference, now matched) -------------------
 
 
-def test_eom_icma_stub_quirk_does_not_affect_regular_periods() -> None:
-    bond = FixedRateBond(
-        0.05, 2, DayCount.ACT_ACT_ICMA, dt.date(2025, 4, 15), dt.date(2030, 3, 30), eom=True
-    )
-    settlement = dt.date(2026, 6, 1)  # inside a regular period
-    qb = qlref.build(bond)
-    qlref.set_evaluation_date(settlement)
-    assert accrued_interest(bond, settlement) == pytest.approx(
-        qlref.accrued(qb, settlement), abs=1e-12
-    )
-    assert clean_price(bond, settlement, 0.07) == pytest.approx(
-        qlref.clean_price(qb, settlement, 0.07), abs=1e-9
-    )
+@pytest.fixture(scope="module")
+def eom_report() -> harness.ParityReport:
+    return harness.run_cases(harness.eom_snap_cases(seed=SEED + 1, n=600))
+
+
+def test_eom_snap_sample_contains_short_and_long_first_periods() -> None:
+    cases = harness.eom_snap_cases(seed=SEED + 1, n=600)
+    kinds = Counter(harness.first_period_kind(c.bond) for c in cases)
+    # "regular" here means the issue date falls exactly on the snapped quasi-coupon date.
+    assert kinds["short stub"] >= 100
+    assert kinds["long first period"] >= 40
+    assert all(c.settlement < c.bond.periods[0].accrual_end for c in cases)
+
+
+@pytest.mark.parametrize("metric", list(TOLERANCE))
+def test_eom_bonds_whose_first_coupon_is_a_month_end_match_quantlib(
+    eom_report: harness.ParityReport, metric: str
+) -> None:
+    for dc in DayCount:
+        assert eom_report.count(dc.value, metric) > 0, dc
+        assert eom_report.max_error(dc.value, metric) <= TOLERANCE[metric], dc
+    assert not eom_report.excluded

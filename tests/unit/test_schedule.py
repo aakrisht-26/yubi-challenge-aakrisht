@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import datetime as dt
 
-from ivengine.bondmath import DayCount, FixedRateBond, generate_schedule
+import pytest
+
+from ivengine.bondmath import DayCount, FixedRateBond, accrued_interest, generate_schedule
 from ivengine.bondmath.schedule import shift_months
 
 D = dt.date
@@ -86,3 +88,67 @@ def test_shift_months_clips_or_snaps_to_month_end() -> None:
     assert shift_months(D(2023, 3, 31), -1, month_end=False) == D(2023, 2, 28)
     assert shift_months(D(2024, 3, 31), -1, month_end=False) == D(2024, 2, 29)
     assert shift_months(D(2024, 12, 15), 1, month_end=False) == D(2025, 1, 15)
+
+
+# --- EOM quasi-coupon dates: QuantLib rule (pinned where the old maturity-tied rule disagreed) ---
+
+
+def test_eom_first_coupon_month_end_snaps_stub_reference_start() -> None:
+    # Maturity 2030-03-30 is not a month end, but the first coupon 2025-09-30 is. With eom=True
+    # the quasi-coupon date is 2025-03-31 (old rule: 2025-03-30). 2025-04-15 to 2025-09-30 is
+    # 168 days; 2025-03-31 to 2025-09-30 is 183 days.
+    bond = FixedRateBond(
+        0.05, 2, DayCount.ACT_ACT_ICMA, D(2025, 4, 15), D(2030, 3, 30), face=100.0, eom=True
+    )
+    first = bond.periods[0]
+    assert first.ref_start == D(2025, 3, 31)
+    assert first.ref_prior is None
+    assert first.year_fraction == 168 / (2 * 183)
+
+
+def test_same_bond_without_eom_keeps_clipped_quasi_coupon_date() -> None:
+    bond = FixedRateBond(
+        0.05, 2, DayCount.ACT_ACT_ICMA, D(2025, 4, 15), D(2030, 3, 30), face=100.0, eom=False
+    )
+    first = bond.periods[0]
+    assert first.ref_start == D(2025, 3, 30)
+    assert first.year_fraction == 168 / (2 * 184)
+
+
+def test_february_month_end_first_coupon_snaps_to_august_31() -> None:
+    # Maturity 2027-08-30, semiannual: first coupon after 2025-09-10 is 2026-02-28 (clipped, a
+    # month end). Quasi-coupon date 2025-08-31 (old rule: 2025-08-28; generated date 2025-08-30).
+    bond = FixedRateBond(0.06, 2, DayCount.ACT_ACT_ICMA, D(2025, 9, 10), D(2027, 8, 30), eom=True)
+    first = bond.periods[0]
+    assert (first.accrual_start, first.accrual_end) == (D(2025, 9, 10), D(2026, 2, 28))
+    assert first.ref_start == D(2025, 8, 31)
+    # 2025-09-10 to 2026-02-28 is 171 days; 2025-08-31 to 2026-02-28 is 181 days.
+    assert first.year_fraction == 171 / (2 * 181)
+
+
+def test_snapped_quasi_coupon_after_issue_makes_a_long_first_period() -> None:
+    # Maturity 2030-05-28, quarterly, issue 2025-11-29: first coupon 2026-02-28 (a month end),
+    # quasi-coupon 2025-11-30 is after the issue date, so the first period is long with a prior
+    # quasi-coupon 2025-08-31. yf = 1/(4 * 91) + 90/(4 * 90). The old rule gave a short stub
+    # with reference start 2025-11-28.
+    bond = FixedRateBond(0.05, 4, DayCount.ACT_ACT_ICMA, D(2025, 11, 29), D(2030, 5, 28), eom=True)
+    first = bond.periods[0]
+    assert (first.ref_prior, first.ref_start, first.ref_end) == (
+        D(2025, 8, 31),
+        D(2025, 11, 30),
+        D(2026, 2, 28),
+    )
+    assert first.year_fraction == 1 / (4 * 91) + 90 / (4 * 90)
+    # Accrued at 2026-01-10: 1 day in the prior reference period plus 41 days in the next.
+    assert accrued_interest(bond, D(2026, 1, 10)) == pytest.approx(
+        100 * 0.05 * (1 / 364 + 41 / 360), abs=1e-14
+    )
+
+
+def test_eom_flag_does_not_move_schedule_dates_when_maturity_is_not_a_month_end() -> None:
+    # Only the quasi-coupon date snaps; coupon dates keep the maturity's day, clipped (QuantLib
+    # Schedule applies EOM only when the maturity itself is a month end).
+    on = FixedRateBond(0.05, 4, DayCount.ACT_ACT_ICMA, D(2025, 11, 29), D(2030, 5, 28), eom=True)
+    off = FixedRateBond(0.05, 4, DayCount.ACT_ACT_ICMA, D(2025, 11, 29), D(2030, 5, 28), eom=False)
+    assert on.schedule == off.schedule
+    assert on.schedule[1:4] == (D(2026, 2, 28), D(2026, 5, 28), D(2026, 8, 28))

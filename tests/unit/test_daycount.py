@@ -110,3 +110,40 @@ def test_parse_rejects_unknown_names_and_names_the_value(text: str) -> None:
     with pytest.raises(ValueError, match="unknown day_count") as exc:
         DayCount.parse(text)
     assert repr(text) in str(exc.value)
+
+
+def test_icma_long_first_period_adds_fractions_of_two_reference_periods() -> None:
+    yf = year_fraction(
+        DayCount.ACT_ACT_ICMA,
+        D(2025, 11, 29),
+        D(2026, 2, 28),
+        D(2025, 11, 30),
+        D(2026, 2, 28),
+        4,
+        ref_prior=D(2025, 8, 31),
+    )
+    assert yf == 1 / (4 * 91) + 90 / (4 * 90)
+    # An interval that ends before ref_start uses only the prior reference period.
+    head = year_fraction(
+        DayCount.ACT_ACT_ICMA,
+        D(2025, 11, 29),
+        D(2025, 11, 30),
+        D(2025, 11, 30),
+        D(2026, 2, 28),
+        4,
+        ref_prior=D(2025, 8, 31),
+    )
+    assert head == 1 / (4 * 91)
+
+
+def test_icma_long_first_period_rejects_start_before_prior_quasi_coupon() -> None:
+    with pytest.raises(ValueError, match="before the prior quasi-coupon date"):
+        year_fraction(
+            DayCount.ACT_ACT_ICMA,
+            D(2025, 8, 1),
+            D(2026, 2, 28),
+            D(2025, 11, 30),
+            D(2026, 2, 28),
+            4,
+            ref_prior=D(2025, 8, 31),
+        )
