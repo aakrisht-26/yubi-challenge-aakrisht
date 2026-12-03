@@ -1,9 +1,8 @@
 """IVE bond math agrees with QuantLib 1.44 on seeded random bonds across all conventions.
 
-QuantLib is the reference. One documented QuantLib ACT/ACT-ICMA behaviour (single-period stub
-bonds, see ``harness.quantlib_quirk``) is excluded from the random comparison and pinned by a
-dedicated test below. EOM bonds whose first coupon is a month end are covered by a targeted
-sample that includes long first periods.
+QuantLib is the reference and no bond is excluded. Two targeted samples cover the irregular
+first periods the random sample rarely hits: EOM bonds whose first coupon is a month end
+(including long first periods) and bonds whose only coupon period is irregular.
 """
 
 from __future__ import annotations
@@ -66,11 +65,11 @@ def test_metric_matches_quantlib_within_tolerance(
     assert report.max_error(convention, metric) <= TOLERANCE[metric]
 
 
-def test_excluded_quirk_cases_are_a_small_fraction(report: harness.ParityReport) -> None:
-    assert sum(report.excluded.values()) <= 0.02 * report.total
+def test_every_generated_bond_is_compared(report: harness.ParityReport) -> None:
+    assert report.compared_bonds() == report.total
 
 
-# --- documented QuantLib ACT/ACT-ICMA single-period stub behaviour ----------------------------
+# --- single irregular period: QuantLib notional end ---------------------------------------------
 
 
 def _ql_first_coupon_accrual(bond: FixedRateBond) -> float:
@@ -81,16 +80,26 @@ def _ql_first_coupon_accrual(bond: FixedRateBond) -> float:
     return float(coupon.accrualPeriod())
 
 
-def test_single_period_icma_stub_uses_icma_reference_period_not_quantlib_notional_end() -> None:
-    # Issue 2025-04-09, maturity 2026-03-30, annual. ICMA reference period: 2025-03-30 to
-    # 2026-03-30 (365 days), so the stub accrues 355/365. QuantLib 1.44 moves the notional end to
-    # issue + 1Y = 2026-04-09 (375-day period) and accrues 355/375.
+def test_single_period_icma_stub_accrues_like_quantlib() -> None:
+    # Issue 2025-04-09, maturity 2026-03-30, annual: reference period from the quasi-coupon date
+    # 2025-03-30 to the notional end issue + 1Y = 2026-04-09 (375 days), accrual 355/375.
     bond = FixedRateBond(0.04, 1, DayCount.ACT_ACT_ICMA, dt.date(2025, 4, 9), dt.date(2026, 3, 30))
-    assert harness.quantlib_quirk(bond) == "single-period stub"
-    period = bond.periods[0]
-    assert (period.ref_start, period.ref_end) == (dt.date(2025, 3, 30), dt.date(2026, 3, 30))
-    assert period.year_fraction == pytest.approx(355 / 365, abs=1e-15)
-    assert _ql_first_coupon_accrual(bond) == pytest.approx(355 / 375, abs=1e-15)
+    assert bond.periods[0].year_fraction == pytest.approx(355 / 375, abs=1e-15)
+    assert bond.periods[0].year_fraction == pytest.approx(_ql_first_coupon_accrual(bond), abs=1e-15)
+
+
+@pytest.fixture(scope="module")
+def single_period_report() -> harness.ParityReport:
+    return harness.run_cases(harness.single_period_stub_cases(seed=SEED + 2, n=400))
+
+
+@pytest.mark.parametrize("metric", list(TOLERANCE))
+def test_single_irregular_period_bonds_match_quantlib(
+    single_period_report: harness.ParityReport, metric: str
+) -> None:
+    for dc in DayCount:
+        assert single_period_report.count(dc.value, metric) > 0, dc
+        assert single_period_report.max_error(dc.value, metric) <= TOLERANCE[metric], dc
 
 
 # --- EOM quasi-coupon dates (formerly a documented difference, now matched) -------------------
@@ -117,4 +126,4 @@ def test_eom_bonds_whose_first_coupon_is_a_month_end_match_quantlib(
     for dc in DayCount:
         assert eom_report.count(dc.value, metric) > 0, dc
         assert eom_report.max_error(dc.value, metric) <= TOLERANCE[metric], dc
-    assert not eom_report.excluded
+    assert eom_report.compared_bonds() == eom_report.total

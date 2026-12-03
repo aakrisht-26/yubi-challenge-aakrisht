@@ -147,3 +147,23 @@ def test_icma_long_first_period_rejects_start_before_prior_quasi_coupon() -> Non
             4,
             ref_prior=D(2025, 8, 31),
         )
+
+
+def test_icma_implied_coupons_per_year_round_half_away_from_zero() -> None:
+    from ivengine.bondmath.daycount import _lround
+
+    assert [_lround(x) for x in (0.5, 1.5, 2.5, 2.4, -2.5)] == [1, 2, 3, 2, -3]
+    # A 228-day reference period: lround(12 * 228 / 365 = 7.496) = 7 months (just below the half),
+    # then lround(12 / 7 = 1.71) = 2 coupons per year.
+    yf = year_fraction(
+        DayCount.ACT_ACT_ICMA, D(2025, 1, 1), D(2025, 1, 2), D(2025, 1, 1), D(2025, 8, 17), 2
+    )
+    assert (D(2025, 8, 17) - D(2025, 1, 1)).days == 228
+    assert yf == 1 / (228 * 2)
+
+
+def test_icma_reference_period_shorter_than_16_days_uses_one_year() -> None:
+    yf = year_fraction(
+        DayCount.ACT_ACT_ICMA, D(2024, 3, 1), D(2024, 3, 11), D(2024, 3, 1), D(2024, 3, 15), 12
+    )
+    assert yf == 10 / 365

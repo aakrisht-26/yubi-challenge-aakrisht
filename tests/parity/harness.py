@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import calendar
 import datetime as dt
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -26,27 +26,9 @@ from ivengine.bondmath.schedule import is_month_end, shift_months, uses_eom
 METRICS = ("schedule", "accrued", "clean_price", "yield", "modified_duration", "convexity")
 
 
-def quantlib_quirk(bond: FixedRateBond) -> str | None:
-    """Name the QuantLib 1.44 ACT/ACT-ICMA behaviour that departs from our convention, if any.
-
-    Only one remains: for a bond whose single coupon period is irregular, QuantLib also treats
-    that period as an irregular last period and moves the notional end to issue + 12/f months,
-    giving a reference period that is not 12/f months long. IVE keeps the ICMA reference period
-    (c_1 - 12/f months, c_1) there.
-    """
-    if bond.day_count is not DayCount.ACT_ACT_ICMA or len(bond.periods) != 1:
-        return None
-    step = 12 // bond.freq
-    generated = shift_months(bond.maturity_date, -step, uses_eom(bond.maturity_date, bond.eom))
-    if bond.issue_date == generated:
-        return None
-    return "single-period stub"
-
-
 @dataclass
 class ParityReport:
     errors: dict[tuple[str, str], list[float]] = field(default_factory=lambda: defaultdict(list))
-    excluded: Counter[str] = field(default_factory=Counter)
     insensitive: int = 0
     total: int = 0
 
@@ -69,10 +51,6 @@ def compare_case(case: Case, report: ParityReport) -> None:
     report.errors[(key, "schedule")].append(
         0.0 if qlref.schedule_dates(qb) == bond.schedule else 1.0
     )
-    quirk = quantlib_quirk(bond)
-    if quirk is not None:
-        report.excluded[quirk] += 1
-        return
     qlref.set_evaluation_date(settlement)
     ours_clean = clean_price(bond, settlement, y)
     report.errors[(key, "accrued")].append(
@@ -116,6 +94,43 @@ def first_period_kind(bond: FixedRateBond) -> str:
     if first.ref_start < first.accrual_start:
         return "short stub"
     return "regular"
+
+
+def single_period_stub_cases(seed: int, n: int) -> list[Case]:
+    """Bonds whose only coupon period is irregular (issue after maturity - 12/f months)."""
+    rng = np.random.default_rng(seed)
+    cases: list[Case] = []
+    while len(cases) < n:
+        freq = int(rng.choice([1, 2, 4, 12]))
+        maturity = dt.date(
+            int(rng.integers(2005, 2058)), int(rng.integers(1, 13)), int(rng.integers(1, 29))
+        )
+        maturity = maturity.replace(
+            day=min(int(rng.choice([maturity.day, 28, 29, 30, 31])), _month_len(maturity))
+        )
+        eom = bool(rng.random() < 0.5)
+        generated = shift_months(maturity, -(12 // freq), uses_eom(maturity, eom))
+        span = (maturity - generated).days
+        if span < 3:
+            continue
+        issue = generated + dt.timedelta(days=int(rng.integers(1, span - 1)))
+        bond = FixedRateBond(
+            coupon_rate=float(np.round(rng.uniform(0.0, 0.15), 6)),
+            freq=freq,
+            day_count=DAY_COUNTS[int(rng.integers(len(DAY_COUNTS)))],
+            issue_date=issue,
+            maturity_date=maturity,
+            eom=eom,
+        )
+        if len(bond.periods) != 1:
+            continue
+        settlement = issue + dt.timedelta(days=int(rng.integers(0, (maturity - issue).days)))
+        cases.append(Case(bond, settlement, float(rng.uniform(-0.02, 0.40))))
+    return cases
+
+
+def _month_len(d: dt.date) -> int:
+    return calendar.monthrange(d.year, d.month)[1]
 
 
 def eom_snap_cases(seed: int, n: int) -> list[Case]:

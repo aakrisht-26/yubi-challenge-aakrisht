@@ -152,3 +152,37 @@ def test_eom_flag_does_not_move_schedule_dates_when_maturity_is_not_a_month_end(
     off = FixedRateBond(0.05, 4, DayCount.ACT_ACT_ICMA, D(2025, 11, 29), D(2030, 5, 28), eom=False)
     assert on.schedule == off.schedule
     assert on.schedule[1:4] == (D(2026, 2, 28), D(2026, 5, 28), D(2026, 8, 28))
+
+
+# --- single irregular period: QuantLib notional end and implied coupons per year ---------------
+
+
+def test_single_period_annual_stub_uses_notional_end_issue_plus_one_year() -> None:
+    # Issue 2025-04-09, maturity 2026-03-30: reference period (2025-03-30, 2026-04-09), 375 days,
+    # implied coupons per year lround(12 / lround(12 * 375 / 365)) = 1, so yf = 355/375
+    # (the ICMA rule with the maturity as reference end would give 355/365).
+    bond = FixedRateBond(0.04, 1, DayCount.ACT_ACT_ICMA, D(2025, 4, 9), D(2026, 3, 30))
+    first = bond.periods[0]
+    assert (first.ref_start, first.ref_end) == (D(2025, 3, 30), D(2026, 4, 9))
+    assert first.year_fraction == 355 / 375
+
+
+def test_single_period_quarterly_stub_implies_two_coupons_per_year() -> None:
+    # Issue 2004-12-21, maturity 2005-01-29, quarterly: reference period (2004-10-29,
+    # 2005-03-21), 143 days -> lround(12 * 143 / 365) = 5 months -> lround(12 / 5) = 2 coupons
+    # per year, so yf = 39 / (143 * 2). Using f = 4 would give 39 / 572.
+    bond = FixedRateBond(0.05, 4, DayCount.ACT_ACT_ICMA, D(2004, 12, 21), D(2005, 1, 29), eom=False)
+    first = bond.periods[0]
+    assert (first.ref_start, first.ref_end) == (D(2004, 10, 29), D(2005, 3, 21))
+    assert first.year_fraction == 39 / (143 * 2)
+    assert accrued_interest(bond, D(2005, 1, 1)) == pytest.approx(5.0 * 11 / 286, abs=1e-14)
+
+
+def test_single_period_notional_end_snaps_when_issue_is_a_month_end() -> None:
+    # Issue 2031-02-28 (a month end), eom=True, semiannual, maturity 2031-05-30: notional end
+    # 2031-08-31; reference period (2030-11-30, 2031-08-31) is 274 days -> 9 months -> 1 coupon
+    # per year, yf = 91 / 274.
+    bond = FixedRateBond(0.05, 2, DayCount.ACT_ACT_ICMA, D(2031, 2, 28), D(2031, 5, 30), eom=True)
+    first = bond.periods[0]
+    assert (first.ref_start, first.ref_end) == (D(2030, 11, 30), D(2031, 8, 31))
+    assert first.year_fraction == 91 / 274
