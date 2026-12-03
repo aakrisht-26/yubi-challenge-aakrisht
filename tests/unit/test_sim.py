@@ -210,29 +210,47 @@ def test_contamination_rates_are_within_binomial_tolerance(
     events = result.events["event_type"].value_counts()
     n_dup = int(events.get("duplicate_record", 0))
     n_original = len(result.trades) - n_dup
-    for kind, p in (
-        ("fat_finger", cfg.contamination.fat_finger_rate),
-        ("duplicate_record", cfg.contamination.duplicate_rate),
+    n_price = int(events.get("fat_finger_price", 0))
+    n_yield = int(events.get("fat_finger_yield", 0))
+    c = cfg.contamination
+    for observed, p in (
+        (n_price + n_yield, c.fat_finger_rate),
+        (n_price, c.fat_finger_rate * c.fat_finger_gross_share),
+        (n_yield, c.fat_finger_rate * (1 - c.fat_finger_gross_share)),
+        (n_dup, c.duplicate_rate),
     ):
-        observed = int(events.get(kind, 0))
         mean = n_original * p
         sd = math.sqrt(n_original * p * (1 - p))
-        assert abs(observed - mean) <= 4 * sd + 1, (kind, observed, mean)
+        assert abs(observed - mean) <= 4 * sd + 1, (observed, mean)
 
 
-def test_fat_finger_prints_differ_from_fair_price(
-    default_run: tuple[SimResult, Path, float],
-) -> None:
-    result = default_run[0]
-    fat = set(result.events.loc[result.events["event_type"] == "fat_finger", "trade_id"])
-    fair = result.fair_values.set_index(["date", "isin"])["fair_clean_price"]
-    t = result.trades.drop_duplicates("trade_id")
-    ratio = [
-        float(r.clean_price) / float(fair.loc[(r.trade_date, r.isin)])
-        for r in t.itertuples(index=False)
-    ]
-    off = {tid for tid, q in zip(t["trade_id"], ratio, strict=True) if abs(math.log(q)) > 0.08}
-    assert fat <= off
+def test_fat_finger_prints_have_the_configured_size(tmp_path: Path) -> None:
+    from ivengine.bondmath import yield_from_clean_price
+
+    cfg = dataclasses.replace(
+        SMALL,
+        trading=dataclasses.replace(SMALL.trading, noise_enabled=False),
+        contamination=dataclasses.replace(SMALL.contamination, fat_finger_rate=0.05),
+    )
+    run = run_simulation(tmp_path, seed=8, config=cfg)
+    result, market = run.result, run.market
+    fair = result.fair_values.set_index(["date", "isin"])
+    trades = result.trades.drop_duplicates("trade_id").set_index("trade_id")
+    ev = result.events
+    gross = ev[ev["event_type"] == "fat_finger_price"]
+    subtle = ev[ev["event_type"] == "fat_finger_yield"]
+    assert len(gross) >= 5 and len(subtle) >= 5
+    for r in gross.itertuples(index=False):
+        price = float(trades.at[r.trade_id, "clean_price"])
+        fair_price = float(fair.at[(r.date, r.isin), "fair_clean_price"])
+        assert price - fair_price == pytest.approx(r.value, abs=1e-9)
+        assert 2.0 <= abs(r.value) <= 5.0
+    for r in subtle.itertuples(index=False):
+        price = float(trades.at[r.trade_id, "clean_price"])
+        implied = yield_from_clean_price(market.bond(r.isin), r.date, price)
+        fair_y = float(fair.at[(r.date, r.isin), "fair_yield"])
+        assert implied - fair_y == pytest.approx(r.value, abs=1e-9)
+        assert 0.0040 <= abs(r.value) <= 0.0120
 
 
 def test_liquidity_drought_reduces_trading(tmp_path: Path) -> None:

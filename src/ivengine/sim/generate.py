@@ -16,7 +16,8 @@ Model (all parameters in :class:`ivengine.sim.config.SimConfig`):
   AR(1) component.
 - Trading: per-bond Poisson intensity from issue size, rating, age and a heavy-tailed multiplier.
   Observed yield = true yield + noise that grows as the trade size shrinks.
-- Contamination: fat-finger prices and exact duplicate records.
+- Contamination: fat-finger prints (gross price errors of a few points, or subtle yield
+  errors of 40 to 120 bp repriced with bondmath) and exact duplicate records.
 """
 
 from __future__ import annotations
@@ -28,7 +29,14 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from ivengine.bondmath import DayCount, FixedRateBond, FlowMatrix, batch_clean_price, settled_flows
+from ivengine.bondmath import (
+    DayCount,
+    FixedRateBond,
+    FlowMatrix,
+    batch_clean_price,
+    clean_price,
+    settled_flows,
+)
 from ivengine.bondmath.daycount import shift_years
 from ivengine.data.schema import RATING_SCALE
 from ivengine.sim.config import SECTORS, SimConfig
@@ -372,6 +380,7 @@ def generate_market(config: SimConfig, seed: int) -> SimResult:
     fv_rows: list[tuple[dt.date, str, float, float, float, float, str]] = []
     trade_rows: list[tuple[str, dt.date, str, float, float]] = []
     isins = bonds["isin"].tolist()
+    trade_obs: list[tuple[int, float]] = []  # (bond index, observed yield) per trade
     for t, d in enumerate(days):
         alive = np.array(
             [j for j in range(n_bonds) if issue_dates[j] <= d < maturities[j]], dtype=np.int64
@@ -422,6 +431,7 @@ def generate_market(config: SimConfig, seed: int) -> SimResult:
         )
         prices = batch_clean_price(sub, obs_y)
         for m, row in enumerate(rows_k.tolist()):
+            trade_obs.append((int(alive[row]), float(obs_y[m])))
             trade_rows.append(
                 (
                     f"T{len(trade_rows) + 1:08d}",
@@ -439,17 +449,35 @@ def generate_market(config: SimConfig, seed: int) -> SimResult:
     # --- contamination --------------------------------------------------------------------------
     cont = config.contamination
     crng = streams[STREAM_CONTAMINATION]
-    u_fat = crng.random(len(trades))
-    u_dup = crng.random(len(trades))
-    fat_kind = crng.integers(0, 4, size=len(trades))
+    n_trades_total = len(trades)
+    u_fat = crng.random(n_trades_total)
+    u_dup = crng.random(n_trades_total)
+    u_kind = crng.random(n_trades_total)
+    u_size = crng.random(n_trades_total)
+    sign = np.where(crng.random(n_trades_total) < 0.5, -1.0, 1.0)
     if cont.enabled:
         fat = u_fat < cont.fat_finger_rate
-        mult = np.array([10.0, 0.1, 1.1, 0.9])[fat_kind]
-        trades.loc[fat, "clean_price"] = trades.loc[fat, "clean_price"].to_numpy() * mult[fat]
-        for tid, d, isin in trades.loc[fat, ["trade_id", "trade_date", "isin"]].itertuples(
-            index=False
-        ):
-            event_rows.append((d, "fat_finger", "", str(isin), str(tid), 0.0))
+        gross = u_kind < cont.fat_finger_gross_share
+        prices = trades["clean_price"].to_numpy().copy()
+        for n in np.flatnonzero(fat):
+            tid, d_trade, isin, _, _ = trade_rows[n]
+            if gross[n]:
+                g = cont.gross_points_min + u_size[n] * (
+                    cont.gross_points_max - cont.gross_points_min
+                )
+                shift = float(sign[n] * g)
+                prices[n] += shift
+                kind = "fat_finger_price"
+            else:
+                g = cont.subtle_yield_min + u_size[n] * (
+                    cont.subtle_yield_max - cont.subtle_yield_min
+                )
+                shift = float(sign[n] * g)
+                j_bond, y_obs = trade_obs[n]
+                prices[n] = clean_price(fixed[j_bond], d_trade, y_obs + shift)
+                kind = "fat_finger_yield"
+            event_rows.append((d_trade, kind, "", isin, tid, shift))
+        trades["clean_price"] = prices
         dup = u_dup < cont.duplicate_rate
         dups = trades[dup]
         for tid, d, isin in dups[["trade_id", "trade_date", "isin"]].itertuples(index=False):
