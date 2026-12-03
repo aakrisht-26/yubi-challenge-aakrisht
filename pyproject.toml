@@ -1,0 +1,59 @@
+[project]
+name = "ivengine"
+version = "0.1.0"
+description = "Illiquid bond valuation engine with calibrated uncertainty"
+readme = "README.md"
+requires-python = "==3.12.*"
+authors = [{ name = "Aakrisht Yadav" }]
+dependencies = [
+    "matplotlib==3.11.2",
+    "numpy==2.5.5",
+    "pandas==3.1.2",
+    "scikit-learn==1.9.1",
+    "scipy==1.18.1",
+]
+
+[project.scripts]
+ivengine = "ivengine.cli:main"
+
+[build-system]
+requires = ["uv_build==0.11.26"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "ivengine"
+module-root = "src"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "NPY", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+packages = ["ivengine"]
+disallow_untyped_defs = true
+warn_unused_ignores = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers -ra"
+markers = [
+    "slow: long-running tests",
+    "parity: reference parity checks against QuantLib",
+]
+
+[dependency-groups]
+dev = [
+    "hypothesis==6.170.27",
+    "mypy==2.4.1",
+    "pandas-stubs==3.1.2.261202",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "quantlib==1.44",
+    "ruff==0.17.6",
+]
