@@ -1,0 +1,138 @@
+# Bond math conventions
+
+These conventions are binding for `ivengine.bondmath`. QuantLib 1.44 is the reference
+implementation: `tests/parity` compares against it on 2,400 seeded random bonds. The two places
+where QuantLib departs from these conventions are listed at the end.
+
+## Units
+
+- Rates, yields and coupons are decimals per annum (`0.0725`).
+- Prices, accrued interest and DV01 are per 100 of face. Cash flow amounts are in face currency
+  units on `CouponPeriod` and per 100 of face on `SettledFlows`.
+- Dates are `datetime.date` values. `datetime.datetime` is rejected.
+
+## Day counts
+
+`DayCount.parse` accepts exactly these names, case-insensitively. Any other string, including one
+with surrounding spaces, raises `ValueError` naming the value.
+
+| Name | Year fraction from d1 to d2 |
+| --- | --- |
+| `ACT/365F` | actual days / 365 |
+| `ACT/360` | actual days / 360 |
+| `30/360` | ISDA Bond Basis (QuantLib `Thirty360.BondBasis`): D1 = 31 -> 30; if D2 = 31 and D1 (after adjustment) is 30, D2 -> 30. Days = 360 (Y2 - Y1) + 30 (M2 - M1) + (D2 - D1), divided by 360 |
+| `30E/360` | Eurobond (QuantLib `Thirty360.European`): D1 = 31 -> 30 and D2 = 31 -> 30, same formula |
+| `ACT/ACT-ICMA` | days(d1, d2) / (f * days(ref_start, ref_end)), evaluated inside one reference period |
+
+ACT/ACT-ICMA needs the reference period and the coupon frequency f. An interval that leaves its
+reference period (a long stub) is out of scope and raises `ValueError`.
+
+## Schedule
+
+- Dates are unadjusted: no calendar and no business-day adjustment.
+- Coupon dates are generated backward from maturity. Date i is maturity minus i * 12/f months,
+  computed directly from maturity, not by repeated stepping. f must be 1, 2, 4 or 12.
+- EOM rule: if `eom` is true and the maturity is the last day of its month, every generated date
+  is a month end. Otherwise the maturity's day of month is kept, clipped to the month length.
+- Generation stops at the first date on or before the issue date. The schedule is
+  `(issue_date, c_1, ..., c_n = maturity_date)`. If the issue date is not a generated date, the
+  first period `[issue_date, c_1]` is a short stub. Its reference period is
+  `(c_1 - 12/f months, c_1)`, using the same EOM rule.
+
+## Bond
+
+`FixedRateBond(coupon_rate, freq, day_count, issue_date, maturity_date, face=100.0, eom=True)` is
+frozen and validated: maturity after issue, finite `coupon_rate >= 0`, finite `face > 0`, `eom`
+a bool. A zero-coupon bond has `coupon_rate = 0`; `freq` still sets the yield compounding.
+
+## Cash flows and accrued interest
+
+- Coupon amount = face * rate * yf(accrual_start, accrual_end, ref_start, ref_end). The redemption
+  (face) is paid on maturity, the last coupon date.
+- Settlement must satisfy `issue_date <= settlement < maturity_date`. Flows dated on the settlement
+  date are excluded.
+- Accrued = face * rate * a, where a = yf(accrual_start, settlement) uses the reference period of
+  the current coupon. Accrued is 0 on the issue date and on coupon dates.
+
+## Yield convention
+
+Compounded at the bond's frequency f, equivalent to QuantLib `BondFunctions` with `Compounded`:
+
+    DF_k = (1 + y/f)^(-f T_k),   dirty = sum_k c_k DF_k,   clean = dirty - accrued
+
+Valid yields satisfy y > -f.
+
+Discounting times accumulate year fractions coupon by coupon:
+
+- First segment, from settlement to the next coupon c_1: T_1 = yf(accrual_start, c_1) - a. This
+  is the remaining part of the current coupon period ("E minus A").
+- Later segments: T_k = T_(k-1) + yf(c_(k-1), c_k), each with that coupon's reference period.
+- The redemption on the last coupon date adds no time.
+
+For ACT/365F, ACT/360 and ACT/ACT-ICMA the first segment equals yf(settlement, c_1). For 30/360
+and 30E/360 the two can differ by a day when a 31st is adjusted. For example, with an accrual
+start of Oct 17, a settlement on May 31 and a coupon on Oct 17, T_1 is (360 - 224)/360 = 136/360,
+while yf(May 31, Oct 17) is 137/360. E minus A is what QuantLib 1.44 computes and is the street
+convention. It keeps the time to the next coupon consistent with the accrued interest.
+
+Consequence: on a coupon date with y equal to the coupon rate, the price is exactly par only if
+every remaining period's year fraction is exactly 1/f. That holds for ACT/ACT-ICMA, and for
+30/360 and 30E/360 when the coupon day of month is 28 or less and the EOM rule is off. It does not
+hold for 30/360 with month-end coupons: for example, Aug 31 to Feb 28 is 178/360 under Bond
+Basis.
+
+Effective annual yield: eay = (1 + y/f)^f - 1, inverse y = f ((1 + eay)^(1/f) - 1). Yields with
+different compounding are compared only after conversion to eay.
+
+## Risk measures (analytic, on the dirty price P, b = 1 + y/f)
+
+| Measure | Formula |
+| --- | --- |
+| Macaulay duration | sum_k T_k c_k DF_k / P |
+| Modified duration | Macaulay / b = -(dP/dy) / P |
+| Convexity | sum_k c_k DF_k T_k (f T_k + 1) / (f b^2) / P = (d2P/dy2) / P |
+| DV01 | modified duration * P * 1e-4 (per 100 face, positive for a fall in yield) |
+
+## Yield solver
+
+The solver works in x = log1p(y/f), so DF_k = exp(-f T_k x). It runs Newton on
+h(x) = ln P(x) - ln P_target. h is a log-sum-exp of linear functions of x, so it is convex and
+strictly decreasing. A Newton step therefore lands on or left of the root, and from the left the
+iterates rise monotonically to it. ln P is evaluated shifted by the largest exponent, so it never
+overflows.
+
+The start is one Newton step from x = 0, clipped to [-1, 1]. A Newton step is kept if it lies in
+the closed bracket [lo, hi]. Otherwise the solver bisects, or, while one end is still unknown,
+expands by doubling steps. It stops when the yield changes by at most 1e-12.
+
+A price no valid yield can produce raises `ValueError` in the scalar path, or returns NaN with
+status `STATUS_OUT_OF_RANGE` in the batch path. Two cases trigger this:
+
+- The target dirty price is not above the sum of flows with zero discounting time (the limit as
+  y goes to infinity).
+- No flow has positive time, so the price does not depend on yield. One example is 30/360 settled
+  on the 30th before a maturity on the 31st.
+
+## Batch path
+
+`FlowMatrix` holds padded `(n_bonds, max_flows)` arrays of amounts and times, plus a mask. The
+kernels compress to the real, non-zero flows in row-major order and reduce per bond with
+`np.bincount`. That sums each bond's terms in the same order as the scalar loop and skips the
+padding: in a mixed book of 100,000 bonds with up to 30-year monthly bonds, only 9% of the padded
+cells are real flows. Results match the scalar path to 1e-12.
+
+## Where QuantLib 1.44 differs (excluded from the random parity sample)
+
+Both differences concern the ACT/ACT-ICMA reference period of a short first stub. Each is pinned
+by a dedicated test in `tests/parity/test_quantlib_parity.py`.
+
+1. **Single-period stub bonds.** When the only coupon period is a short stub, QuantLib also treats
+   it as an irregular last period and moves the notional end to issue + 12/f months. Example:
+   issue 2025-04-09, maturity 2026-03-30, annual. QuantLib uses a reference period of
+   2025-03-30 to 2026-04-09 (375 days) and accrues 355/375. ICMA and IVE use 2025-03-30 to
+   2026-03-30 (365 days) and accrue 355/365.
+2. **EOM snap of the quasi-coupon date.** With `eom` set, QuantLib snaps the quasi-coupon start to
+   a month end whenever the first coupon is a month end, even when the maturity is not. Example:
+   maturity 2030-03-30, first coupon 2025-09-30, semiannual. QuantLib starts the reference period
+   on 2025-03-31, while IVE uses 2025-03-30, consistent with the schedule's own EOM rule.
+   Regular periods of these bonds still match QuantLib.
