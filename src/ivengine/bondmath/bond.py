@@ -10,21 +10,22 @@ from functools import cached_property
 from ivengine.bondmath.daycount import DayCount, year_fraction
 from ivengine.bondmath.schedule import (
     generate_schedule,
+    is_month_end,
     shift_months,
     uses_eom,
     validate_frequency,
 )
 
 
-def stub_reference_start(first_coupon: dt.date, step: int, month_end: bool) -> dt.date:
-    """Start of the quasi-coupon reference period for a short first stub.
+def quasi_coupon_before(d: dt.date, step: int, eom: bool) -> dt.date:
+    """The quasi-coupon date one coupon period (``step`` months) before ``d``.
 
-    Rule: first_coupon - 12/f months, with the schedule's EOM rule (``month_end`` is true only
-    when ``eom`` is set and the maturity is a month end). QuantLib 1.44 instead applies EOM
-    whenever ``eom`` is set and the first coupon happens to be a month end; see
-    docs/conventions.md for the cases where the two differ.
+    QuantLib rule (``Calendar.advance`` with ``endOfMonth``): if ``eom`` is set and ``d`` is a
+    month end, the result is a month end; otherwise the day of month is kept, clipped. This
+    depends on ``d`` itself, not on the maturity, so with ``eom`` set a first coupon that is a
+    month end only because of clipping (Feb 28, Sep 30) still snaps its quasi-coupon date.
     """
-    return shift_months(first_coupon, -step, month_end)
+    return shift_months(d, -step, eom and is_month_end(d))
 
 
 def _require_date(name: str, value: object) -> dt.date:
@@ -44,6 +45,13 @@ class CouponPeriod:
     ref_end: dt.date
     year_fraction: float
     amount: float
+    ref_prior: dt.date | None = None  # quasi-coupon before ref_start, long first period only
+
+    def fraction(self, day_count: DayCount, freq: int, d1: dt.date, d2: dt.date) -> float:
+        """Year fraction of [d1, d2] within this period, using its reference period(s)."""
+        return year_fraction(
+            day_count, d1, d2, self.ref_start, self.ref_end, freq, ref_prior=self.ref_prior
+        )
 
 
 @dataclass(frozen=True)
@@ -93,26 +101,33 @@ class FixedRateBond:
 
     @cached_property
     def periods(self) -> tuple[CouponPeriod, ...]:
-        """Coupon periods in date order.
+        """Coupon periods in date order (QuantLib 1.44 quasi-coupon rules).
 
-        Regular periods use themselves as reference period. The first period is a short stub when
-        the issue date is not a generated schedule date; its reference period is
-        (c_1 - 12/f months, c_1), with the same EOM rule as the schedule.
+        Regular periods use themselves as reference period. The first period is irregular when
+        the issue date is not a generated schedule date. Its quasi-coupon date is
+        q = quasi_coupon_before(c_1); if q <= issue the period is a short stub with reference
+        period (q, c_1). If q > issue (possible only when ``eom`` snaps q to a month end), it is
+        a long first period: reference periods (p, q) and (q, c_1) with p = quasi_coupon_before(q).
         """
         dates = self.schedule
         step = 12 // self.freq
         n = len(dates) - 1
         month_end = uses_eom(self.maturity_date, self.eom)
-        first_is_stub = dates[0] != shift_months(self.maturity_date, -n * step, month_end)
+        first_is_regular = dates[0] == shift_months(self.maturity_date, -n * step, month_end)
         out: list[CouponPeriod] = []
         for k in range(1, n + 1):
             start, end = dates[k - 1], dates[k]
             ref_start = start
-            if k == 1 and first_is_stub:
-                ref_start = stub_reference_start(end, step, month_end)
-            yf = year_fraction(self.day_count, start, end, ref_start, end, self.freq)
+            ref_prior: dt.date | None = None
+            if k == 1 and not first_is_regular:
+                ref_start = quasi_coupon_before(end, step, self.eom)
+                if ref_start > start:
+                    ref_prior = quasi_coupon_before(ref_start, step, self.eom)
+            yf = year_fraction(
+                self.day_count, start, end, ref_start, end, self.freq, ref_prior=ref_prior
+            )
             amount = self.face * self.coupon_rate * yf
-            out.append(CouponPeriod(start, end, ref_start, end, yf, amount))
+            out.append(CouponPeriod(start, end, ref_start, end, yf, amount, ref_prior))
         return tuple(out)
 
     def validate_settlement(self, settlement: dt.date) -> dt.date:

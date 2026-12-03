@@ -25,7 +25,6 @@ import datetime as dt
 from dataclasses import dataclass
 
 from ivengine.bondmath.bond import CouponPeriod, FixedRateBond
-from ivengine.bondmath.daycount import year_fraction
 
 
 @dataclass(frozen=True)
@@ -45,14 +44,7 @@ class SettledFlows:
 
 
 def _accrued_fraction(bond: FixedRateBond, period: CouponPeriod, settlement: dt.date) -> float:
-    return year_fraction(
-        bond.day_count,
-        period.accrual_start,
-        settlement,
-        period.ref_start,
-        period.ref_end,
-        bond.freq,
-    )
+    return period.fraction(bond.day_count, bond.freq, period.accrual_start, settlement)
 
 
 def accrued_interest(bond: FixedRateBond, settlement: dt.date) -> float:

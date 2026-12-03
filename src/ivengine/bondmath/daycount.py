@@ -11,7 +11,11 @@ Supported conventions (names are parsed case-insensitively, nothing else is acce
   D1 = 31 -> 30, D2 = 31 -> 30, same formula as above.
 - ``ACT/ACT-ICMA``: yf = days(d1, d2) / (f * days(ref_start, ref_end)), where the reference
   period is the coupon period (or quasi-coupon period for a stub) of a bond paying f coupons per
-  year. The interval [d1, d2] must lie inside one reference period; long stubs are out of scope.
+  year. The interval [d1, d2] must lie inside one reference period, except for a long first
+  period: when ``ref_prior`` (the quasi-coupon date before ``ref_start``) is given, the part of
+  [d1, d2] before ``ref_start`` is measured in (ref_prior, ref_start) and the rest in
+  (ref_start, ref_end), and the two fractions are added (QuantLib ``ActualActual(ISMA,
+  schedule)``).
 
 ``days`` is the actual number of calendar days. Dates are unadjusted ``datetime.date`` values.
 """
@@ -74,10 +78,12 @@ def year_fraction(
     ref_start: dt.date | None = None,
     ref_end: dt.date | None = None,
     freq: int | None = None,
+    ref_prior: dt.date | None = None,
 ) -> float:
     """Year fraction from ``d1`` to ``d2`` (requires d1 <= d2).
 
     ``ref_start``, ``ref_end`` and ``freq`` are required for ACT/ACT-ICMA and ignored otherwise.
+    ``ref_prior`` is only used by ACT/ACT-ICMA for a long first period.
     """
     if d2 < d1:
         raise ValueError(f"year_fraction requires d1 <= d2, got d1={d1}, d2={d2}")
@@ -94,10 +100,20 @@ def year_fraction(
             raise ValueError(
                 f"ACT/ACT-ICMA reference period must be non-empty: {ref_start} to {ref_end}"
             )
+        if ref_prior is not None and d1 < ref_start:
+            if not ref_prior <= d1:
+                raise ValueError(
+                    f"ACT/ACT-ICMA interval start {d1} is before the prior quasi-coupon date "
+                    f"{ref_prior}"
+                )
+            head = year_fraction(day_count, d1, min(d2, ref_start), ref_prior, ref_start, freq)
+            if d2 <= ref_start:
+                return head
+            return head + year_fraction(day_count, ref_start, d2, ref_start, ref_end, freq)
         if d1 < ref_start or d2 > ref_end:
             raise ValueError(
                 f"ACT/ACT-ICMA interval {d1} to {d2} is not inside the reference period "
-                f"{ref_start} to {ref_end} (long stubs are not supported)"
+                f"{ref_start} to {ref_end} (a long first period needs ref_prior)"
             )
         return (d2 - d1).days / (freq * (ref_end - ref_start).days)
     raise ValueError(f"unsupported day_count {day_count!r}")  # pragma: no cover
