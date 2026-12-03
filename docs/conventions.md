@@ -1,8 +1,8 @@
 # Bond math conventions
 
 These conventions are binding for `ivengine.bondmath`. QuantLib 1.44 is the reference
-implementation: `tests/parity` compares against it on 2,400 seeded random bonds. The two places
-where QuantLib departs from these conventions are listed at the end.
+implementation: `tests/parity` compares against it on 2,400 seeded random bonds plus 600 targeted
+EOM bonds. The one place where IVE deliberately departs from QuantLib is listed at the end.
 
 ## Units
 
@@ -24,8 +24,11 @@ with surrounding spaces, raises `ValueError` naming the value.
 | `30E/360` | Eurobond (QuantLib `Thirty360.European`): D1 = 31 -> 30 and D2 = 31 -> 30, same formula |
 | `ACT/ACT-ICMA` | days(d1, d2) / (f * days(ref_start, ref_end)), evaluated inside one reference period |
 
-ACT/ACT-ICMA needs the reference period and the coupon frequency f. An interval that leaves its
-reference period (a long stub) is out of scope and raises `ValueError`.
+ACT/ACT-ICMA needs the reference period and the coupon frequency f. An interval must lie inside
+its reference period, with one exception: a long first period (see Schedule). For that period, the
+part before the quasi-coupon date q is measured in the prior quasi-coupon period (p, q), the rest
+in (q, c_1), and the two fractions are added, as QuantLib `ActualActual(ISMA, schedule)` does. Any
+other interval outside its reference period raises `ValueError`.
 
 ## Schedule
 
@@ -35,9 +38,20 @@ reference period (a long stub) is out of scope and raises `ValueError`.
 - EOM rule: if `eom` is true and the maturity is the last day of its month, every generated date
   is a month end. Otherwise the maturity's day of month is kept, clipped to the month length.
 - Generation stops at the first date on or before the issue date. The schedule is
-  `(issue_date, c_1, ..., c_n = maturity_date)`. If the issue date is not a generated date, the
-  first period `[issue_date, c_1]` is a short stub. Its reference period is
-  `(c_1 - 12/f months, c_1)`, using the same EOM rule.
+  `(issue_date, c_1, ..., c_n = maturity_date)`. These dates are identical to QuantLib's
+  `Schedule` with `DateGeneration.Backward`.
+- If the issue date is a generated date, the first period is regular. Otherwise it is irregular,
+  and its reference period is built from the quasi-coupon date q = c_1 - 12/f months, with
+  QuantLib's month-end rule (`Calendar.advance` with `endOfMonth`): if `eom` is true and c_1 is
+  the last day of its month, q is a month end; otherwise c_1's day of month is kept, clipped.
+  This rule looks at c_1 itself, not at the maturity, so with `eom` set a first coupon that is a
+  month end only because of clipping still snaps q. Example: maturity 2030-03-30, first coupon
+  2025-09-30, so q = 2025-03-31, not 2025-03-30.
+  - If q <= issue_date, the first period is a short stub with reference period (q, c_1).
+  - If q > issue_date (possible only through that snap), the first period is long. A prior
+    quasi-coupon date p = q - 12/f months (same rule) is added, and the period accrues over
+    (p, q) and (q, c_1). Example: maturity 2030-05-28, quarterly, issue 2025-11-29: c_1 =
+    2026-02-28, q = 2025-11-30, p = 2025-08-31, yf = 1/(4 * 91) + 90/(4 * 90).
 
 ## Bond
 
@@ -121,18 +135,12 @@ kernels compress to the real, non-zero flows in row-major order and reduce per b
 padding: in a mixed book of 100,000 bonds with up to 30-year monthly bonds, only 9% of the padded
 cells are real flows. Results match the scalar path to 1e-12.
 
-## Where QuantLib 1.44 differs (excluded from the random parity sample)
+## Where IVE departs from QuantLib 1.44 (excluded from the random parity sample)
 
-Both differences concern the ACT/ACT-ICMA reference period of a short first stub. Each is pinned
-by a dedicated test in `tests/parity/test_quantlib_parity.py`.
+One case, pinned by a dedicated test in `tests/parity/test_quantlib_parity.py`:
 
-1. **Single-period stub bonds.** When the only coupon period is a short stub, QuantLib also treats
-   it as an irregular last period and moves the notional end to issue + 12/f months. Example:
-   issue 2025-04-09, maturity 2026-03-30, annual. QuantLib uses a reference period of
-   2025-03-30 to 2026-04-09 (375 days) and accrues 355/375. ICMA and IVE use 2025-03-30 to
-   2026-03-30 (365 days) and accrue 355/365.
-2. **EOM snap of the quasi-coupon date.** With `eom` set, QuantLib snaps the quasi-coupon start to
-   a month end whenever the first coupon is a month end, even when the maturity is not. Example:
-   maturity 2030-03-30, first coupon 2025-09-30, semiannual. QuantLib starts the reference period
-   on 2025-03-31, while IVE uses 2025-03-30, consistent with the schedule's own EOM rule.
-   Regular periods of these bonds still match QuantLib.
+- **Single-period stub bonds.** When the only coupon period is a short stub, QuantLib also treats
+  it as an irregular last period and moves the notional end to issue + 12/f months. Example:
+  issue 2025-04-09, maturity 2026-03-30, annual. QuantLib uses a reference period of
+  2025-03-30 to 2026-04-09 (375 days) and accrues 355/375. ICMA and IVE use 2025-03-30 to
+  2026-03-30 (365 days) and accrue 355/365.
