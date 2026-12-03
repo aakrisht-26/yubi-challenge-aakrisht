@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import math
 from dataclasses import dataclass
@@ -153,10 +154,11 @@ class FixedRateBond:
             )
         return settlement
 
+    @cached_property
+    def _period_ends(self) -> tuple[dt.date, ...]:
+        return tuple(p.accrual_end for p in self.periods)
+
     def current_period_index(self, settlement: dt.date) -> int:
-        """Index of the period with accrual_start <= settlement < accrual_end."""
+        """Index of the period with accrual_start <= settlement < accrual_end (binary search)."""
         self.validate_settlement(settlement)
-        for i, p in enumerate(self.periods):
-            if p.accrual_start <= settlement < p.accrual_end:
-                return i
-        raise AssertionError("unreachable: settlement inside [issue, maturity)")  # pragma: no cover
+        return bisect.bisect_right(self._period_ends, settlement)
