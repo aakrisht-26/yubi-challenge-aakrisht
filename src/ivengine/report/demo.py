@@ -1,19 +1,24 @@
 """The one-command demo: simulate, validate, backtest, stress, value, check a quote, report.
 
-Default stages (seed 20261206):
+Default stages (seed 20261206). The default demo uses a shorter market than the validation
+suite, so that it finishes well inside the time budget: 180 business days instead of 260, with
+the rate shock on day 100 and the credit stress on day 130 instead of 130 and 190, evaluated from
+day 60. Every stage still runs.
 
 1. simulate the baseline market into ``<out>/data`` (the four contract files plus the
    simulator's fair values);
 2. validate: load it through the data contract and report data quality;
-3. backtest: walk forward over business days 70 to the end, hier against last_spread and
+3. backtest: walk forward over business days 60 to the end, hier against last_spread and
    matrix, every metric of the Step 5 backtest (tables under ``<out>/backtest``);
 4. stress: the credit_stress scenario (one 3x credit jump), hier with the level index and the
    volatility filter, for the rolling coverage around the jump. It runs in a second process at
    the same time as stage 3, so the wall time is the longer of the two;
-5. value every live bond on the last date, fan charts, one quote check, and the report.
+5. value every live bond on the last date, fan charts and one quote check, computed in a third
+   process at the same time as stage 3, then every output file and the report.
 
-``--full`` replaces stages 3 and 4 by the complete Step 5 validation suite (7 scenarios, 5
-seeds, ablations); stage 5 is the same.
+``--full`` (``DemoConfig.full_suite``) simulates the standard 260-day market and replaces
+stages 3 and 4 by the complete Step 5 validation suite (7 scenarios, 5 seeds, ablations, business
+days 70 to 259); stage 5 is the same.
 """
 
 from __future__ import annotations
@@ -43,7 +48,13 @@ from ivengine.backtest.walkforward import business_dates, walk_forward
 from ivengine.config import EngineConfig
 from ivengine.data import MarketData, load_market_data
 from ivengine.report.outputs import num
-from ivengine.report.run import ValueResult, quote_check, run_value
+from ivengine.report.run import (
+    ValueComputation,
+    ValueResult,
+    compute_value,
+    quote_check,
+    run_value,
+)
 from ivengine.sim import SimConfig, run_simulation
 
 Progress = Callable[[str], None]
@@ -52,10 +63,16 @@ QUOTE_OFFSET_POINTS = 1.0
 QUOTE_MIN_TENOR_YEARS = 3.0
 
 
+DEMO_HORIZON_DAYS = 180
+DEMO_START_DAY = 60
+DEMO_EVENT_DAYS = (100, 130)
+"""Business days of the rate shock and the credit stress in the default demo market."""
+
+
 @dataclass(frozen=True)
 class DemoConfig:
     seed: int = DEMO_SEED
-    start_day: int = 70
+    start_day: int = DEMO_START_DAY
     methods: tuple[str, ...] = ("hier", "last_spread", "matrix")
     stress: bool = True
     full: bool = False
@@ -63,7 +80,15 @@ class DemoConfig:
     bootstrap_reps: int = 1000
     issuers: int | None = None
     """Simulator overrides, for small test runs."""
-    horizon_days: int | None = None
+    horizon_days: int | None = DEMO_HORIZON_DAYS
+    """None keeps the simulator's standard horizon (260 business days)."""
+    event_days: tuple[int, int] | None = DEMO_EVENT_DAYS
+    """(rate shock day, credit stress day); None keeps the simulator's standard days."""
+
+    @classmethod
+    def full_suite(cls, jobs: int = 0) -> DemoConfig:
+        """The ``--full`` demo: the standard market and the complete validation suite."""
+        return cls(full=True, jobs=jobs, start_day=70, horizon_days=None, event_days=None)
 
     def sim_config(self) -> SimConfig:
         base = SimConfig()
@@ -72,6 +97,9 @@ class DemoConfig:
             base = r(base, issuers=r(base.issuers, count=self.issuers))
         if self.horizon_days is not None:
             base = r(base, calendar=r(base.calendar, horizon_days=self.horizon_days))
+        if self.event_days is not None:
+            shock, stress = self.event_days
+            base = r(base, events=r(base.events, rate_shock_day=shock, credit_stress_day=stress))
         return base
 
     def backtest_config(self) -> BacktestConfig:
@@ -109,6 +137,14 @@ def _stress_stage(c: DemoConfig, bt: BacktestConfig) -> tuple[dict[str, pd.DataF
         run = run_simulation(tmp, seed=c.seed, scenario="credit_stress", config=c.sim_config())
         st = _walk(run.market, Path(tmp), ("hier",), bt)
     return st, time.perf_counter() - t0
+
+
+def _value_stage(data_dir: Path, asof: Any) -> ValueComputation:
+    """Value the last date, build the fan charts and check one quote (runs in a worker process,
+    from the files on disk, while the backtest runs)."""
+    market, _ = load_market_data(data_dir)
+    fair, _ = read_truth(data_dir)
+    return compute_value(market, asof, fair=fair, quote_fn=_quote_fn(asof))
 
 
 def _write_tables(out: Path, tables: dict[str, pd.DataFrame]) -> None:
@@ -201,6 +237,8 @@ def run_demo(
     say(report.summary().replace("\n", "; "))
 
     bt = c.backtest_config()
+    asof = business_dates(market)[-1]
+    computed: ValueComputation | None = None
     stress_events = None
     stress_head: dict[str, Any] | None = None
     t0 = time.perf_counter()
@@ -218,22 +256,20 @@ def run_demo(
             stress_events = stress["tables"]["event_windows"]
             stress_head = stress["headline"]
     else:
-        # The credit_stress stage runs in a second process while the baseline backtest runs in
-        # this one; both stages are timed on their own.
-        pool = None
-        future = None
-        if c.stress:
-            pool = ProcessPoolExecutor(
-                max_workers=1, mp_context=multiprocessing.get_context("spawn")
-            )
-            future = pool.submit(_stress_stage, c, bt)
+        # The credit_stress stage and the valuation of the last date (with fan charts and the
+        # quote check) run in worker processes while the backtest runs in this one; every stage
+        # is timed on its own. Each worker reads only its own inputs, so the results equal a
+        # sequential run.
+        pool = ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn"))
+        value_future = pool.submit(_value_stage, data_dir, asof)
+        future = pool.submit(_stress_stage, c, bt) if c.stress else None
         tables = _walk(market, data_dir, c.methods, bt)
         _write_tables(out / "backtest", tables)
         stage("backtest", t0)
-        if future is not None and pool is not None:
+        computed = value_future.result()
+        if future is not None:
             t_wait = time.perf_counter()
             st, seconds = future.result()
-            pool.shutdown()
             _write_tables(out / "backtest" / "credit_stress", st)
             stress_events = st["event_windows"]
             stress_head = headline(st)
@@ -242,15 +278,17 @@ def run_demo(
                 f"stage stress (credit_stress, parallel): {seconds:.1f} s "
                 f"(waited {time.perf_counter() - t_wait:.1f} s)"
             )
+        pool.shutdown()
     head = headline(tables)
     fair, _ = read_truth(data_dir)
-    asof = business_dates(market)[-1]
     acc = _accuracy_summary(tables)
     extra = {
         "demo": {
             "seed": c.seed,
             "full": c.full,
             "start_day": c.start_day,
+            "horizon_days": c.horizon_days,
+            "event_days": list(c.event_days) if c.event_days is not None else None,
             "methods": list(c.methods),
         },
         "backtest_headline": head,
@@ -272,6 +310,8 @@ def run_demo(
         stages=stages,
         title="IVE demo report",
         started_at=t_start,
+        computed=computed,
+        computed_label=" (parallel)",
     )
     for name, sec in res.stages[len(stages) :]:
         say(f"stage {name}: {sec:.1f} s")

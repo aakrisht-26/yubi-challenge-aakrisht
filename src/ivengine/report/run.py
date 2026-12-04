@@ -27,6 +27,7 @@ from ivengine.report.outputs import (
     config_hash,
     data_quality_dict,
     data_sha256,
+    export_frame,
     num,
     sequential_total,
     valuation_headline,
@@ -150,6 +151,45 @@ class ValueResult:
 QuoteFn = Callable[[MarketData, EngineConfig, pd.DataFrame], dict[str, Any] | None]
 
 
+@dataclass
+class ValueComputation:
+    """The engine work of a valuation run (valuations, fan charts, quote check), without any
+    file written. It can be computed in another process and handed to :func:`run_value`."""
+
+    valuations: engine.Valuations
+    fans: list[FanSeries]
+    quote: dict[str, Any] | None
+    stages: list[tuple[str, float]]
+
+
+def compute_value(
+    market: MarketData,
+    asof: dt.date,
+    method: str = "hier",
+    levels: tuple[float, ...] | None = None,
+    fair: pd.DataFrame | None = None,
+    quote_fn: QuoteFn | None = None,
+) -> ValueComputation:
+    """Value as of ``asof`` (data dated on or before it only), then the fan-chart histories and
+    the optional quote check, each timed."""
+    cfg = engine_config(levels)
+    view = market.as_of(asof)
+    t0 = time.perf_counter()
+    v = engine.value(asof, view, cfg, method)
+    lv = tuple(sorted(cfg.uncertainty.levels))
+    table = export_frame(v, lv)
+    stages = [("value", time.perf_counter() - t0)]
+    t1 = time.perf_counter()
+    fans = fan_series(view, cfg, method, asof, fan_bonds(table), fair)
+    stages.append(("fan charts", time.perf_counter() - t1))
+    quote = None
+    if quote_fn is not None:
+        t2 = time.perf_counter()
+        quote = quote_fn(view, cfg, table)
+        stages.append(("check-quote", time.perf_counter() - t2))
+    return ValueComputation(v, fans, quote, stages)
+
+
 def run_value(
     market: MarketData,
     report: DataQualityReport,
@@ -166,12 +206,22 @@ def run_value(
     stages: list[tuple[str, float]] | None = None,
     title: str = "IVE valuation report",
     started_at: float | None = None,
+    computed: ValueComputation | None = None,
+    computed_label: str = "",
 ) -> ValueResult:
-    """Value as of ``asof`` using only data dated on or before it, and write every output."""
-    t0 = time.perf_counter()
+    """Value as of ``asof`` using only data dated on or before it, and write every output.
+
+    ``computed`` is the engine work done elsewhere (the demo computes it in a worker process
+    while the backtest runs); its stage names get ``computed_label`` appended."""
     cfg = engine_config(levels)
     view = market.as_of(asof)
-    v = engine.value(asof, view, cfg, method)
+    if computed is None:
+        computed = compute_value(market, asof, method, levels, fair, quote_fn)
+        label = ""
+    else:
+        label = computed_label
+    v, fans, quote = computed.valuations, computed.fans, computed.quote
+    t0 = time.perf_counter()
     lv = tuple(sorted(cfg.uncertainty.levels))
     meta: dict[str, Any] = {
         "data_dir": str(data_dir),
@@ -182,16 +232,8 @@ def run_value(
     table = write_valuations(out_dir, v, lv, meta)
     dq = data_quality_dict(report)
     write_json(out_dir / "data_quality.json", dq)
-    t_value = time.perf_counter() - t0
-    t1 = time.perf_counter()
-    fans = fan_series(view, cfg, method, asof, fan_bonds(table), fair)
-    t_fans = time.perf_counter() - t1
-    all_stages = [*(stages or []), ("value", t_value), ("fan charts", t_fans)]
-    quote = None
-    if quote_fn is not None:
-        t3 = time.perf_counter()
-        quote = quote_fn(view, cfg, table)
-        all_stages.append(("check-quote", time.perf_counter() - t3))
+    all_stages = [*(stages or []), *((n + label, s) for n, s in computed.stages)]
+    all_stages.append(("write outputs", time.perf_counter() - t0))
     env = environment()
     summary: dict[str, Any] = {
         "asof": str(asof),

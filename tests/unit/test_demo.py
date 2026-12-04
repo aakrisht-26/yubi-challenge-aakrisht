@@ -10,9 +10,13 @@ from typing import Any
 
 import pytest
 
+from ivengine.backtest.walkforward import business_dates
+from ivengine.data import load_market_data
 from ivengine.report.demo import DemoConfig, format_summary, run_demo
 from ivengine.report.html import SECTION_TITLES
+from ivengine.report.run import run_value
 from ivengine.report.schema import DEMO_SUMMARY_EXTRA, SUMMARY_JSON, VALUATIONS_JSON, check
+from ivengine.sim import SimConfig
 
 pytestmark = pytest.mark.slow  # integration: runs in the slow-tests CI job
 
@@ -36,9 +40,10 @@ def test_demo_smoke_on_a_tiny_market(demo_run: tuple[Path, dict[str, Any], float
         "validate",
         "backtest",
         "stress (credit_stress, parallel)",
-        "value",
-        "fan charts",
-        "check-quote",
+        "value (parallel)",
+        "fan charts (parallel)",
+        "check-quote (parallel)",
+        "write outputs",
         "report",
         "total",
     ):
@@ -75,3 +80,27 @@ def test_demo_report_has_every_section_and_no_external_reference(
     for title in SECTION_TITLES.values():
         assert title in page
     assert page.count("<svg") >= 7  # 3 fan charts, 2 calibration, coverage, error, events
+
+
+def test_default_demo_uses_the_short_market_and_full_keeps_the_standard_one() -> None:
+    d = DemoConfig()
+    sim = d.sim_config()
+    assert (d.horizon_days, d.start_day) == (180, 60)
+    assert sim.calendar.horizon_days == 180
+    assert (sim.events.rate_shock_day, sim.events.credit_stress_day) == (100, 130)
+    assert sim.events.credit_stress_day + 40 < sim.calendar.horizon_days  # full event window
+    full = DemoConfig.full_suite(jobs=2)
+    assert full.full and full.jobs == 2 and full.start_day == 70
+    std = SimConfig()
+    assert full.sim_config() == std
+
+
+def test_demo_valuation_in_a_worker_equals_the_sequential_valuation(
+    demo_run: tuple[Path, dict[str, Any], float], tmp_path: Path
+) -> None:
+    out = demo_run[0]
+    market, report = load_market_data(out / "data")
+    asof = business_dates(market)[-1]
+    res = run_value(market, report, out / "data", asof, tmp_path)
+    assert (tmp_path / "valuations.csv").read_bytes() == (out / "valuations.csv").read_bytes()
+    assert [n for n, _ in res.stages][:2] == ["value", "fan charts"]
