@@ -29,6 +29,7 @@ from ivengine.backtest.walkforward import WalkForward, business_dates, walk_forw
 from ivengine.config import EngineConfig
 from ivengine.engine import METHODS
 from ivengine.sim import SimConfig, run_simulation
+from ivengine.uncertainty.conformal import GROUPS
 from ivengine.uncertainty.intervals import level_tag
 
 REPORT_LEVELS: tuple[float, ...] = (0.50, 0.80, 0.90, 0.95, 0.99)
@@ -185,6 +186,18 @@ def headline(tables: dict[str, pd.DataFrame], model: str = MODEL) -> dict[str, A
             out["holdout_width90_spread_bp_mean"] = float(r["width_spread_bp_mean"].iloc[0])
             out["holdout_width90_spread_bp_median"] = float(r["width_spread_bp_median"].iloc[0])
             out["winkler90_bp_mean"] = float(r["winkler_bp_mean"].iloc[0])
+    for g in (*GROUPS, mx.ILLIQUID_LABEL):
+        r = hc[
+            (hc["method"] == model)
+            & (hc["dimension"] == "staleness")
+            & (hc["group"] == g)
+            & (hc["level"] == 0.9)
+        ]
+        key = "illiquid" if g == mx.ILLIQUID_LABEL else g
+        out[f"cov90[{key}]"] = float(r["coverage"].iloc[0]) if len(r) else np.nan
+        out[f"cov90[{key}]_n"] = int(r["n"].iloc[0]) if len(r) else 0
+        out[f"cov90[{key}]_boot_lo"] = float(r["boot_lo"].iloc[0]) if len(r) else np.nan
+        out[f"cov90[{key}]_boot_hi"] = float(r["boot_hi"].iloc[0]) if len(r) else np.nan
     r = fc[(fc["method"] == model) & (fc["dimension"] == "all") & (fc["level"] == 0.9)]
     out["fair_cov90"] = float(r["coverage"].iloc[0]) if len(r) else np.nan
     for kind in ("spread_bp", "yield_bp", "price"):

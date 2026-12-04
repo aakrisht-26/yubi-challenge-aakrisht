@@ -169,6 +169,13 @@ def _table(df: pd.DataFrame, left: tuple[str, ...] = ()) -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
+ILLIQUID_LABEL = "illiquid (>60 and never)"
+
+
+def _short(group: str) -> str:
+    return "illiquid" if group == ILLIQUID_LABEL else group
+
+
 def _section(key: str, inner: str) -> str:
     return f'<section id="{key}"><h2>{_e(SECTION_TITLES[key])}</h2>{inner}</section>'
 
@@ -388,7 +395,7 @@ def _calibration(bt: dict[str, pd.DataFrame]) -> str:
 def _coverage_groups(bt: dict[str, pd.DataFrame]) -> str:
     hc = bt["coverage_holdout"]
     h = hc[(hc["method"] == "hier") & (hc["dimension"] == "staleness")]
-    groups = [g for g in GROUPS if g in set(h["group"])]
+    groups = [g for g in (*GROUPS, ILLIQUID_LABEL) if g in set(h["group"])]
     c = Chart(
         (-0.6, len(groups) - 0.4),
         (0.5, 1.0),
@@ -396,7 +403,7 @@ def _coverage_groups(bt: dict[str, pd.DataFrame]) -> str:
         x_label="business days since the previous trade",
         y_label="coverage",
         height=280,
-        x_ticks=[(i, g) for i, g in enumerate(groups)],
+        x_ticks=[(i, _short(g)) for i, g in enumerate(groups)],
     )
     c.hline(0.9, "#c53030")
     h90 = h[h["level"] == 0.9].set_index("group")
@@ -433,7 +440,7 @@ def _coverage_groups(bt: dict[str, pd.DataFrame]) -> str:
 def _error_groups(bt: dict[str, pd.DataFrame]) -> str:
     acc = bt["accuracy_holdout"]
     a = acc[acc["dimension"].isin(["all", "staleness"])]
-    groups = ["all", *[g for g in GROUPS if g in set(a["group"])]]
+    groups = ["all", *[g for g in (*GROUPS, ILLIQUID_LABEL) if g in set(a["group"])]]
     methods = [m for m in ("hier", "last_spread", "last_price", "matrix") if m in set(a["method"])]
     top = float(a["mae_bp"].max()) * 1.1 if len(a) else 1.0
     c = Chart(
@@ -443,7 +450,7 @@ def _error_groups(bt: dict[str, pd.DataFrame]) -> str:
         x_label="business days since the previous trade",
         y_label="MAE (bp)",
         height=300,
-        x_ticks=[(i, g) for i, g in enumerate(groups)],
+        x_ticks=[(i, _short(g)) for i, g in enumerate(groups)],
     )
     width = 0.8 / max(len(methods), 1)
     for j, m in enumerate(methods):

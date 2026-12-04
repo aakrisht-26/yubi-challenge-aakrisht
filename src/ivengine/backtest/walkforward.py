@@ -27,6 +27,21 @@ from ivengine.uncertainty.intervals import level_tag
 RATING_BUCKETS: tuple[str, ...] = ("AAA", "AA", "A", "BBB", "BB and below", "unrated")
 
 
+RATING_BANDS: tuple[str, ...] = ("AAA to AA-", "A+ to A-", "BBB+ and below")
+"""The level-index rating bands (LevelIndexConfig.band_edges), for reporting."""
+
+
+def rating_band_label(bucket: str) -> str:
+    """Level-index band of a rating bucket ("unrated" stays unrated)."""
+    if bucket in ("AAA", "AA"):
+        return RATING_BANDS[0]
+    if bucket == "A":
+        return RATING_BANDS[1]
+    if bucket in ("BBB", "BB and below"):
+        return RATING_BANDS[2]
+    return "unrated"
+
+
 def rating_bucket(rating: object) -> str:
     """AAA, AA (AA+/AA/AA-), A, BBB, "BB and below" (sub-investment grade and D), "unrated"."""
     if not isinstance(rating, str) or not rating:
@@ -67,6 +82,7 @@ HOLDOUT_KEEP = (
     "sigma_hat",
     "score",
     "stress_factor",
+    "calib_source",
     "flags",
 )
 
@@ -143,4 +159,5 @@ def walk_forward(
     for frame in (holdouts, values):
         if not frame.empty:
             frame["rating_bucket"] = [rating_bucket(r) for r in frame["rating"]]
+            frame["rating_band"] = [rating_band_label(b) for b in frame["rating_bucket"]]
     return WalkForward(days, levels, tuple(report_levels), holdouts, values)

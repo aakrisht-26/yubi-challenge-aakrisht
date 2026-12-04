@@ -108,7 +108,10 @@ def test_outputs_are_written_atomically_with_timings_kept_apart(
     assert list(scen["scenario"]) == ["baseline"]
     assert "cov90_wilson_lo" in scen.columns and "kupiec_p90" in scen.columns
     seeds = pd.read_csv(out / "seeds_summary.csv")
-    assert set(seeds["scenario"]) == {"baseline"} and (seeds["seeds"] == 2).all()
+    assert set(seeds["scenario"]) == {"baseline"} and (seeds["seeds"] <= 2).all()
+    # Headline metrics exist on both seeds; a thin staleness group may be absent on one.
+    by_metric = seeds.set_index("metric")["seeds"]
+    assert by_metric["cov90"] == 2 and by_metric["mae_holdout_bp"] == 2
     abl = pd.read_csv(out / "ablations.csv")
     assert list(abl["variant"]) == ["full", "no_vol_filter"]
     assert metrics["summary"]["scenarios"][0]["scenario"] == "baseline"
