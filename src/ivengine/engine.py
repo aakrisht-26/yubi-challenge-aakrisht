@@ -471,7 +471,9 @@ def _holdout_core(est: Estimator, key: int, method: str) -> pd.DataFrame:
         sel = rows[folds == f]
         if sel.size == 0:
             continue
-        fit = est._fit_core(key, exclude=sel)
+        # The fold's fit depends only on the day and the excluded rows, not on the method, so it
+        # is shared by every method's hold-out on this day.
+        fit = est.fold_fit(key, f, sel)
         bonds = est.o_bond[sel]
         ords = est.o_ord[sel]
         tau = est.o_tenor[sel]

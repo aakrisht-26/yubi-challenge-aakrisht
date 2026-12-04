@@ -94,8 +94,14 @@ def walk_forward(
     start_day: int,
     report_levels: tuple[float, ...],
     fair: pd.DataFrame | None = None,
+    value_methods: tuple[str, ...] | None = None,
 ) -> WalkForward:
-    """Run value() and holdout() for each method over the business days from ``start_day``."""
+    """Run value() and holdout() for each method over the business days from ``start_day``.
+
+    ``value_methods`` limits the daily valuation of every live bond (the fair-value metrics) to
+    those methods; hold-outs always run for every method. None values every method.
+    """
+    valued = methods if value_methods is None else value_methods
     all_days = business_dates(market)
     days = tuple(all_days[start_day:])
     levels = tuple(sorted(config.uncertainty.levels))
@@ -110,12 +116,14 @@ def walk_forward(
     v_parts: list[pd.DataFrame] = []
     for method in methods:
         for t in days:
-            v = engine.value(t, market, config, method).frame
             h = engine.holdout(t, market, config, method)
             if not h.empty:
                 keep = [c for c in HOLDOUT_KEEP if c in h.columns]
                 bounds = [f"spread_{s}_{tag}" for tag in tags for s in ("lo", "hi")]
                 h_parts.append(h[keep + bounds].copy())
+            if method not in valued:
+                continue
+            v = engine.value(t, market, config, method).frame
             if v.empty:
                 continue
             truth = fair_by_day.get(t)

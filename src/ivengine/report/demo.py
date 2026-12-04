@@ -87,8 +87,18 @@ class DemoConfig:
 def _walk(
     market: MarketData, data_dir: Path, methods: tuple[str, ...], bt: BacktestConfig
 ) -> dict[str, pd.DataFrame]:
+    """Walk forward with hold-outs for every method; the daily valuation of every live bond
+    (fair-value metrics) only for hier, which is all the demo report shows."""
     fair, events = read_truth(data_dir)
-    wf = walk_forward(market, bt.engine_config(), methods, bt.start_day, bt.report_levels, fair)
+    wf = walk_forward(
+        market,
+        bt.engine_config(),
+        methods,
+        bt.start_day,
+        bt.report_levels,
+        fair,
+        value_methods=("hier",),
+    )
     return evaluate(wf, events, business_dates(market), methods, bt)
 
 

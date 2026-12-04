@@ -174,6 +174,7 @@ class Estimator:
             self._ratings[k] = (days, ords)
         self.history = FitHistory()
         self.holdout_cache: dict[tuple[str, int], pd.DataFrame] = {}
+        self._fold_fits: dict[tuple[int, int], DayFit] = {}
         self.calibrators: dict[str, Any] = {}
         self._built = False
         self._lvl_days: list[int] = []
@@ -370,6 +371,19 @@ class Estimator:
             return np.ones(self._n_bands)
         out: FloatArray = self._level_at(d)[1:].copy()
         return out
+
+    def fold_fit(self, day: int, fold: int, exclude: IntArray) -> DayFit:
+        """The day's fit without the rows of one hold-out fold, memoized per (day, fold).
+
+        Folds are a deterministic function of the day's clean observations (sorted isin order),
+        so the same (day, fold) always excludes the same rows, whatever the method.
+        """
+        key = (day, fold)
+        fit = self._fold_fits.get(key)
+        if fit is None:
+            fit = self._fit_core(day, exclude=exclude)
+            self._fold_fits[key] = fit
+        return fit
 
     def fit_at(self, day: int) -> DayFit:
         """The fit as of a business day (observation day or not), memoized."""
