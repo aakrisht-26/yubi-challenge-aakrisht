@@ -396,6 +396,7 @@ def value(
         "kappa": None if fit.issuer is None else fit.issuer.kappa,
         "sigma2_eps": None if fit.issuer is None else fit.issuer.sigma2_eps,
         "level_index": fit.level,
+        "level_index_bands": list(fit.band_levels),
         "rho": fit.rho,
         "sigma2_e": fit.sigma2_e,
         "sigma2_eta": fit.sigma2_noise,
@@ -561,7 +562,7 @@ def holdout(
         out[f"spread_lo_{tag}"] = np.where(ok, pred - width, np.nan)
         out[f"spread_hi_{tag}"] = np.where(ok, pred + width, np.nan)
         out[f"alpha_eff_{tag}"] = [cal.groups[str(g)].alphas[j] for g in out["calib_group"]]
-    out["calib_source"] = [cal.groups[str(g)].source[0] for g in out["calib_group"]]
+    out["calib_source"] = [cal.groups[str(g)].ref_source for g in out["calib_group"]]
     out["calib_n"] = [cal.groups[str(g)].n for g in out["calib_group"]]
     out["stress_factor"] = cal.scale
     return out

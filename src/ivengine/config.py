@@ -72,6 +72,12 @@ class LevelIndexConfig:
     kappa: float = 5.0
     """Shrinkage of the daily index return toward 0: factor n_eff / (n_eff + kappa), where n_eff
     is the effective number of the day's observations."""
+    band_edges: tuple[int, ...] = (4, 7)
+    """Rating bands for the band indices, as upper rating ordinals: AAA to AA- (1-4), A+ to A-
+    (5-7), BBB+ and below (8+). An empty tuple gives one index for every rating."""
+    kappa_band: float | None = None
+    """Shrinkage of a band's return toward the global return: n_band / (n_band + kappa_band).
+    None means equal to ``kappa``."""
     min_obs: int = 5
     """A day with fewer usable observations carries the index forward (as the stress factor)."""
     min_return: float = -0.9
@@ -128,7 +134,13 @@ class UncertaintyConfig:
     calib_window_days: int = 60
     """Hold-out scores from the observation days in this many business days before t."""
     calib_min_group: int = 50
-    """A staleness group needs this many scores to use its own quantile."""
+    """A staleness group uses its own standard-window quantile with at least this many scores
+    (a variance heuristic, not needed for the guarantee); otherwise the fallback ladder applies
+    (methodology 13.3)."""
+    calib_window_max: int = 250
+    """Extended calibration window (business days before t) for thin staleness groups."""
+    illiquid_groups: tuple[str, ...] = (">60", "never")
+    """Staleness groups merged into one illiquid group on the third rung of the ladder."""
     mondrian: bool = True
     """Separate calibration per staleness group (<=5, 6-20, 21-60, >60 bd, never traded)."""
     staleness_edges: tuple[int, ...] = (5, 20, 60)

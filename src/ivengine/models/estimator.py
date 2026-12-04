@@ -36,7 +36,7 @@ from ivengine.config import EngineConfig
 from ivengine.curves import CurveBook
 from ivengine.data import MarketData
 from ivengine.data.schema import Seniority, rating_ordinal
-from ivengine.models.level import level_return
+from ivengine.models.level import DayReturns, day_returns, rating_band
 from ivengine.models.matrix import MatrixFit, fit_matrix, tenor_bucket
 from ivengine.models.observations import ObservationSet, build_observations
 from ivengine.models.residual import ResidualDynamics, fit_autocov, fit_naive
@@ -87,7 +87,9 @@ class DayFit:
     dynamics: ResidualDynamics | None = None
     median_notional: float = 1.0
     level: float = 1.0
-    """Market level index I_t the surface was fitted at (1.0 without the level index)."""
+    """Global market level index I_t at the fit (1.0 without the level index)."""
+    band_levels: tuple[float, ...] = ()
+    """Rating-band level indices I_b,t the window observations were rolled with."""
 
 
 @dataclass
@@ -175,10 +177,12 @@ class Estimator:
         self.calibrators: dict[str, Any] = {}
         self._built = False
         self._lvl_days: list[int] = []
-        self._lvl_values: list[float] = []
+        self._n_bands = len(config.level_index.band_edges) + 1
+        self._lvl_values: list[FloatArray] = []
+        """Per processed day: [global index, band 0 index, band 1 index, ...]."""
         self._lvl_prev: dict[int, DayFit | None] = {}
-        self.level_returns: dict[int, tuple[float, float]] = {}
-        """Per observation day: (index return g_d, effective number of observations)."""
+        self.level_returns: dict[int, DayReturns] = {}
+        """Per observation day: the global and band index returns."""
         self.outliers: list[OutlierRecord] = []
         self.observations: ObservationSet | None = None
 
@@ -231,7 +235,8 @@ class Estimator:
         self.o_u_own = np.full(n, np.nan)
         self.o_e_own = np.full(n, np.nan)
         self.o_prev = np.full(n, -1, dtype=np.int64)  # previous clean obs of the same bond
-        self.o_level = np.full(n, np.nan)  # level index of the observation's own day
+        self.o_level = np.full(n, np.nan)  # band level index of the observation's own day
+        self.o_band = rating_band(self.o_ord, self.cfg.level_index.band_edges)
         self._last_clean = np.full(len(self.isins), -1, dtype=np.int64)
         self._bond_clean_rows: list[list[int]] = [[] for _ in self.isins]
         self._bond_clean_days: list[list[int]] = [[] for _ in self.isins]
@@ -258,7 +263,8 @@ class Estimator:
         cfg = self.cfg.observations
         rows = self._rows_on(d)
         level_prev = self._level_at(d)
-        self.o_level[rows] = level_prev  # provisional, until day d's return is known
+        # Provisional, until day d's return is known.
+        self.o_level[rows] = level_prev[1 + self.o_band[rows]]
         final_prev = self._last_fit
         cand = rows[(self.o_ord[rows] > 0) & np.isfinite(self.o_spread[rows])]
         if cand.size:
@@ -300,26 +306,30 @@ class Estimator:
                 self._last_clean[bnd] = row
                 self._bond_clean_rows[bnd].append(row)
                 self._bond_clean_days[bnd].append(d)
-        g, n_eff = self._day_return(d, rows[self.o_clean[rows]], final_prev)
-        level = level_prev * (1.0 + g)
-        self.o_level[rows] = level
+        ret = self._day_return(d, rows[self.o_clean[rows]], final_prev)
+        level = level_prev * (1.0 + ret.vector())
+        self.o_level[rows] = level[1 + self.o_band[rows]]
         self._lvl_days.append(d)
         self._lvl_values.append(level)
         self._lvl_prev[d] = final_prev
-        self.level_returns[d] = (g, n_eff)
+        self.level_returns[d] = ret
         fit = self._fit_core(d, store=True)
         self.history.put(fit)
         self._last_fit = fit
 
     # --- market level index ---------------------------------------------------------------------
 
-    def _day_return(self, d: int, rows: IntArray, prev: DayFit | None) -> tuple[float, float]:
-        """Index return of day d from ``rows`` against the previous final fit (models/level.py)."""
+    def _no_return(self) -> DayReturns:
+        return DayReturns(0.0, 0.0, np.zeros(self._n_bands), np.zeros(self._n_bands))
+
+    def _day_return(self, d: int, rows: IntArray, prev: DayFit | None) -> DayReturns:
+        """Global and band index returns of day d from ``rows`` against the previous final fit
+        (models/level.py)."""
         lc = self.cfg.level_index
         if not lc.enabled or prev is None or prev.surface is None or prev.issuer is None:
-            return 0.0, 0.0
+            return self._no_return()
         if rows.size == 0:
-            return 0.0, 0.0
+            return self._no_return()
         fitted = (
             prev.surface.value(
                 self.o_ord[rows], self.o_sector[rows], self.o_seniority[rows], self.o_lt[rows]
@@ -327,29 +337,39 @@ class Estimator:
             + prev.issuer.u[self.o_issuer[rows]]
         )
         w = self._weights(rows, d, self.cfg.surface.half_life_days)
-        return level_return(self.o_spread[rows], fitted, w, lc)
+        return day_returns(self.o_spread[rows], fitted, w, self.o_band[rows], lc)
 
-    def _level_at(self, d: int, exclude: IntArray | None = None) -> float:
-        """I_t: the index after the last processed observation day <= d.
+    def _level_at(self, d: int, exclude: IntArray | None = None) -> FloatArray:
+        """[I_t, I_band0,t, ...]: the indices after the last processed observation day <= d.
 
-        With ``exclude`` and d an observation day, day d's return is recomputed without the
+        With ``exclude`` and d an observation day, day d's returns are recomputed without the
         excluded rows (hold-out folds never inform their own level).
         """
+        ones = np.ones(1 + self._n_bands)
         j = bisect.bisect_right(self._lvl_days, d)
         if j == 0:
-            return 1.0
+            return ones
         if exclude is not None and exclude.size and self._lvl_days[j - 1] == d:
-            base = self._lvl_values[j - 2] if j >= 2 else 1.0
+            base = self._lvl_values[j - 2] if j >= 2 else ones
             today = self._rows_on(d)
             today = today[self.o_clean[today] & ~np.isin(today, exclude)]
-            g, _ = self._day_return(d, today, self._lvl_prev.get(d))
-            return base * (1.0 + g)
+            ret = self._day_return(d, today, self._lvl_prev.get(d))
+            out: FloatArray = base * (1.0 + ret.vector())
+            return out
         return self._lvl_values[j - 1]
 
     def level_at(self, d: int) -> float:
-        """Market level index at calendar day d (1.0 when the index is switched off)."""
+        """Global market level index at calendar day d (1.0 when the index is switched off)."""
         self.advance(d)
-        return self._level_at(d) if self.cfg.level_index.enabled else 1.0
+        return float(self._level_at(d)[0]) if self.cfg.level_index.enabled else 1.0
+
+    def band_levels_at(self, d: int) -> FloatArray:
+        """Rating-band level indices at calendar day d (ones when the index is switched off)."""
+        self.advance(d)
+        if not self.cfg.level_index.enabled:
+            return np.ones(self._n_bands)
+        out: FloatArray = self._level_at(d)[1:].copy()
+        return out
 
     def fit_at(self, day: int) -> DayFit:
         """The fit as of a business day (observation day or not), memoized."""
@@ -392,11 +412,15 @@ class Estimator:
         rows = self._window(d, sc.lookback_days, exclude)
         w = self._weights(rows, d, sc.half_life_days)
         level = 1.0
+        bands: tuple[float, ...] = ()
         y = self.o_spread[rows]
         if self.cfg.level_index.enabled:
-            # Roll every earlier observation to day d's level; day-d observations stay as they are.
-            level = self._level_at(d, exclude)
-            y = y * np.where(self.o_day[rows] == d, 1.0, level / self.o_level[rows])
+            # Roll every earlier observation to day d's level of its own rating band; day-d
+            # observations stay as they are.
+            lv = self._level_at(d, exclude)
+            level, bands = float(lv[0]), tuple(float(x) for x in lv[1:])
+            factor = lv[1 + self.o_band[rows]] / self.o_level[rows]
+            y = y * np.where(self.o_day[rows] == d, 1.0, factor)
         surface = fit_surface(
             self.o_ord[rows],
             self.o_sector[rows],
@@ -408,7 +432,20 @@ class Estimator:
             sc,
         )
         if surface is None:
-            return DayFit(d, None, None, rc.rho_default, True, 0, 0.0, 0.0, 0, None, level=level)
+            return DayFit(
+                d,
+                None,
+                None,
+                rc.rho_default,
+                True,
+                0,
+                0.0,
+                0.0,
+                0,
+                None,
+                level=level,
+                band_levels=bands,
+            )
         today = rows[self.o_day[rows] == d]
         s_loc = self.o_s_own.copy()
         s_loc[today] = surface.value(
@@ -474,6 +511,7 @@ class Estimator:
             dynamics,
             median_notional,
             level,
+            bands,
         )
 
     # --- per-bond history -----------------------------------------------------------------------
