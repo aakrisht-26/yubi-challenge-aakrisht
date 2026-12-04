@@ -8,7 +8,8 @@ Default stages (seed 20261206):
 3. backtest: walk forward over business days 70 to the end, hier against last_spread and
    matrix, every metric of the Step 5 backtest (tables under ``<out>/backtest``);
 4. stress: the credit_stress scenario (one 3x credit jump), hier with the level index and the
-   volatility filter, for the rolling coverage around the jump;
+   volatility filter, for the rolling coverage around the jump. It runs in a second process at
+   the same time as stage 3, so the wall time is the longer of the two;
 5. value every live bond on the last date, fan charts, one quote check, and the report.
 
 ``--full`` replaces stages 3 and 4 by the complete Step 5 validation suite (7 scenarios, 5
@@ -18,10 +19,12 @@ seeds, ablations); stage 5 is the same.
 from __future__ import annotations
 
 import dataclasses
+import multiprocessing
 import os
 import tempfile
 import time
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -87,6 +90,15 @@ def _walk(
     fair, events = read_truth(data_dir)
     wf = walk_forward(market, bt.engine_config(), methods, bt.start_day, bt.report_levels, fair)
     return evaluate(wf, events, business_dates(market), methods, bt)
+
+
+def _stress_stage(c: DemoConfig, bt: BacktestConfig) -> tuple[dict[str, pd.DataFrame], float]:
+    """Simulate credit_stress and walk forward with hier (runs in a worker process)."""
+    t0 = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="ive_demo_stress_") as tmp:
+        run = run_simulation(tmp, seed=c.seed, scenario="credit_stress", config=c.sim_config())
+        st = _walk(run.market, Path(tmp), ("hier",), bt)
+    return st, time.perf_counter() - t0
 
 
 def _write_tables(out: Path, tables: dict[str, pd.DataFrame]) -> None:
@@ -168,6 +180,7 @@ def run_demo(
         stages.append((name, time.perf_counter() - t0))
         say(f"stage {name}: {stages[-1][1]:.1f} s")
 
+    t_start = time.perf_counter()
     t0 = time.perf_counter()
     run_simulation(data_dir, seed=c.seed, scenario="baseline", config=c.sim_config())
     stage("simulate", t0)
@@ -195,20 +208,30 @@ def run_demo(
             stress_events = stress["tables"]["event_windows"]
             stress_head = stress["headline"]
     else:
+        # The credit_stress stage runs in a second process while the baseline backtest runs in
+        # this one; both stages are timed on their own.
+        pool = None
+        future = None
+        if c.stress:
+            pool = ProcessPoolExecutor(
+                max_workers=1, mp_context=multiprocessing.get_context("spawn")
+            )
+            future = pool.submit(_stress_stage, c, bt)
         tables = _walk(market, data_dir, c.methods, bt)
         _write_tables(out / "backtest", tables)
         stage("backtest", t0)
-        if c.stress:
-            t0 = time.perf_counter()
-            with tempfile.TemporaryDirectory(prefix="ive_demo_stress_") as tmp:
-                run = run_simulation(
-                    tmp, seed=c.seed, scenario="credit_stress", config=c.sim_config()
-                )
-                st = _walk(run.market, Path(tmp), ("hier",), bt)
+        if future is not None and pool is not None:
+            t_wait = time.perf_counter()
+            st, seconds = future.result()
+            pool.shutdown()
             _write_tables(out / "backtest" / "credit_stress", st)
             stress_events = st["event_windows"]
             stress_head = headline(st)
-            stage("stress (credit_stress)", t0)
+            stages.append(("stress (credit_stress, parallel)", seconds))
+            say(
+                f"stage stress (credit_stress, parallel): {seconds:.1f} s "
+                f"(waited {time.perf_counter() - t_wait:.1f} s)"
+            )
     head = headline(tables)
     fair, _ = read_truth(data_dir)
     asof = business_dates(market)[-1]
@@ -238,6 +261,7 @@ def run_demo(
         extra_summary=extra,
         stages=stages,
         title="IVE demo report",
+        started_at=t_start,
     )
     for name, sec in res.stages[len(stages) :]:
         say(f"stage {name}: {sec:.1f} s")

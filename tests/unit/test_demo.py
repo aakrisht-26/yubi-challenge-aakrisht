@@ -35,7 +35,7 @@ def test_demo_smoke_on_a_tiny_market(demo_run: tuple[Path, dict[str, Any], float
         "simulate",
         "validate",
         "backtest",
-        "stress (credit_stress)",
+        "stress (credit_stress, parallel)",
         "value",
         "fan charts",
         "check-quote",

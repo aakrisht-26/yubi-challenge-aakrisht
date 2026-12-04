@@ -68,6 +68,11 @@ def num(x: Any) -> float:
     return float("nan") if x is None else float(x)
 
 
+def sequential_total(stages: list[tuple[str, float]]) -> float:
+    """Sum of stage times, leaving out stages that ran in parallel with another stage."""
+    return sum(sec for name, sec in stages if "parallel" not in name)
+
+
 def valuation_columns(levels: tuple[float, ...]) -> list[str]:
     """Output columns in order: identifiers, point estimate, components, per-level intervals."""
     cols = list(BASE_COLUMNS)

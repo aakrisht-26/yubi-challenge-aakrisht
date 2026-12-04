@@ -28,6 +28,7 @@ from ivengine.report.outputs import (
     data_quality_dict,
     data_sha256,
     num,
+    sequential_total,
     valuation_headline,
     write_valuations,
 )
@@ -164,6 +165,7 @@ def run_value(
     extra_summary: dict[str, Any] | None = None,
     stages: list[tuple[str, float]] | None = None,
     title: str = "IVE valuation report",
+    started_at: float | None = None,
 ) -> ValueResult:
     """Value as of ``asof`` using only data dated on or before it, and write every output."""
     t0 = time.perf_counter()
@@ -241,7 +243,9 @@ def run_value(
     write_atomic(out_dir / "report.html", page.encode("utf-8"))
     all_stages.append(("report", time.perf_counter() - t2))
     summary["timings_seconds"] = {name: round(sec, 3) for name, sec in all_stages}
-    summary["timings_seconds"]["total"] = round(sum(sec for _, sec in all_stages), 3)
+    summary["timings_seconds"]["total"] = round(sequential_total(all_stages), 3)
+    if started_at is not None:
+        summary["timings_seconds"]["wall_clock"] = round(time.perf_counter() - started_at, 3)
     summary.pop("report_headline", None)
     if quote is not None:
         summary["quote_check"] = quote

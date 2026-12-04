@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ivengine.report.outputs import num
+from ivengine.report.outputs import num, sequential_total
 from ivengine.report.svg import PALETTE, Chart
 from ivengine.uncertainty.conformal import GROUPS
 
@@ -179,7 +179,7 @@ def _section(key: str, inner: str) -> str:
 def _summary(ctx: ReportContext) -> str:
     stages = pd.DataFrame(
         [(name, f"{sec:.1f}") for name, sec in ctx.stages]
-        + [("total", f"{sum(s for _, s in ctx.stages):.1f}")],
+        + [("total (parallel stages not added)", f"{sequential_total(ctx.stages):.1f}")],
         columns=["stage", "seconds"],
     )
     env_keys = ("cpu_model", "logical_cores", "ram_gb", "os", "python", "numpy", "blas")
