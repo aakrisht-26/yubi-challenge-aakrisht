@@ -14,20 +14,29 @@ never sees that ground truth.
 
     make run
 
-`make run` builds the Docker image and runs `ivengine demo` in it. Stages:
+`make run` builds the Docker image and runs `ivengine demo` in it. The default demo uses a
+shorter market than the validation suite so that it stays well inside the time limit; every
+stage runs:
 
-1. **simulate**: a 260-business-day market (120 issuers, about 425 bonds, seed 20261206) with
-   a rate shock, a credit jump and rating actions, written as the four input files.
+1. **simulate**: a 180-business-day market (120 issuers, seed 20261206) with a rate shock on
+   day 100, a credit jump on day 130 and rating actions, written as the four input files.
 2. **validate**: the files are loaded through the data contract; bad rows are quarantined.
-3. **backtest**: walk-forward over business days 70 to 259; every day each method predicts the
+3. **backtest**: walk-forward over business days 60 to 179; every day each method predicts the
    bonds that traded without their own trades (hold-outs), hier against last_spread and matrix.
 4. **stress**: the credit_stress scenario (one credit jump three times the baseline one), in a
    second process at the same time as stage 3.
-5. **value**: every live bond on the last date, then fan charts, one quote check and the report.
+5. **value**: every live bond on the last date, fan charts and one quote check, in a third
+   process at the same time as stage 3; then the output files and the report.
+
+`ivengine demo --full` runs the complete validation suite instead of stages 3 and 4: the
+standard 260-business-day market (about 425 bonds, rate shock on day 130, credit jump on day
+190), 7 scenarios, 5 seeds and the ablations, evaluated on business days 70 to 259. All results
+below come from that suite.
 
 Runtime on GitHub `ubuntu-24.04` runners, cold build included: `make run` took 52.9
 to 112.0 s and the demo itself 34.2 to 84.6 s over seven CI runs
-of this code (limit in the PDF: 3 minutes). Outputs stay inside the container unless you export
+of the previous 260-day default demo (limit in the PDF: 3 minutes); the shorter demo is faster.
+Outputs stay inside the container unless you export
 them:
 
     make run-export        # writes everything to ./out on the host
@@ -125,6 +134,14 @@ From `uv run ivengine backtest --jobs 6` (seed 20261206, hold-outs on business d
 the default `hier` method) and `uv run ivengine bench`. All tables, tests and per-scenario
 numbers: [docs/validation.md](docs/validation.md).
 
+What the intervals guarantee. Within one staleness group, split conformal calibration with n
+calibration scores gives 1 - alpha <= P(cover) <= 1 - alpha + 1/(n + 1) for the next traded
+spread, under exchangeability of the scores (the upper bound also needs continuous scores). The
+volatility filter and adaptive conformal inference (ACI) are deployed on top to handle drift.
+ACI guarantees long-run average coverage under arbitrary distribution shift (Gibbs and Candes
+2021, for unclipped alphas), not a bound for any single day. Calibration of the deployed
+intervals is therefore shown empirically, below. Details: docs/methodology.md, section 13.
+
 Coverage of the observed trade spread by the hold-out intervals (Wilson interval assumes
 independent observations; the day-block bootstrap resamples whole days, so same-day correlated
 misses are not counted as independent):
@@ -184,7 +201,7 @@ simulated over 120 business days):
     uv run pytest -q -m slow           # backtest, bench, demo, long properties (two CI jobs)
     uv run pytest tests/parity -q      # QuantLib 1.44 parity
 
-543 tests: unit (389), invariants with Hypothesis (14), edge (74), adversarial (7), parity (47)
+545 tests: unit (391), invariants with Hypothesis (14), edge (74), adversarial (7), parity (47)
 and architecture (12). CI combines coverage from the three test jobs and fails under 95%.
 
 Invariants proven by tests:
