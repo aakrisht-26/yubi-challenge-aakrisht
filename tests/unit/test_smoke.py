@@ -10,7 +10,7 @@ import pytest
 import ivengine
 from ivengine import cli
 
-UNIMPLEMENTED = ["value", "backtest", "bench"]
+UNIMPLEMENTED = ["value"]
 
 
 def test_package_imports_and_exposes_version() -> None:

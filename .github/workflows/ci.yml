@@ -35,7 +35,7 @@ jobs:
         run: uv run mypy src
 
   tests:
-    name: tests (pytest, coverage)
+    name: tests (pytest not slow, coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -47,8 +47,24 @@ jobs:
           version: ${{ env.UV_VERSION }}
       - name: Sync environment
         run: uv sync --frozen
-      - name: pytest
-        run: uv run pytest -q --cov=ivengine --cov-report=term-missing --durations=10
+      - name: pytest (not slow)
+        run: uv run pytest -q -m "not slow" --cov=ivengine --cov-report=term-missing --durations=10
+
+  slow-tests:
+    name: slow-tests (backtest, bench, long properties)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HYPOTHESIS_PROFILE: ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Sync environment
+        run: uv sync --frozen
+      - name: pytest (slow)
+        run: uv run pytest -q -m slow --cov=ivengine --cov-report=term-missing --durations=10
 
   docker-e2e:
     name: docker-e2e (make run, cold, timed)

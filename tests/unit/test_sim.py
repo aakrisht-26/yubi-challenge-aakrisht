@@ -259,6 +259,60 @@ def test_liquidity_drought_reduces_trading(tmp_path: Path) -> None:
     assert len(dry.trades) < 0.4 * len(base.trades)
 
 
+def test_calm_scenario_has_no_shocks_and_no_rating_actions() -> None:
+    base = generate_market(SMALL, seed=4)
+    calm = generate_market(scenario_config("calm", SMALL), seed=4)
+    kinds = set(calm.events["event_type"])
+    assert not kinds & {"rate_shock", "credit_stress", "rating_downgrade", "rating_upgrade"}
+    assert {"rate_shock", "credit_stress"} <= set(base.events["event_type"])
+    start = SMALL.calendar.start_date
+    assert (pd.to_datetime(calm.rating_actions["effective_date"]).dt.date < start).all()
+    assert (calm.curve_params["rate_shock"] == 0).all()
+    # Same random streams: the curve factors differ only from the shock day on.
+    shock_day = SMALL.events.rate_shock_day
+    pd.testing.assert_frame_equal(
+        calm.curve_params.iloc[:shock_day][["level", "slope", "curvature"]],
+        base.curve_params.iloc[:shock_day][["level", "slope", "curvature"]],
+    )
+
+
+def test_each_stress_scenario_is_calm_plus_one_effect_and_differs_from_baseline() -> None:
+    from ivengine.sim.config import CREDIT_STRESS_MULTIPLE, RATE_SHOCK_SIZE
+
+    seed = 4
+    shocks = {"rate_shock", "credit_stress"}
+    actions = {"rating_downgrade", "rating_upgrade"}
+    runs = {n: generate_market(scenario_config(n, SMALL), seed=seed) for n in SCENARIOS}
+    kinds = {n: set(r.events["event_type"]) for n, r in runs.items()}
+    assert shocks <= kinds["baseline"]
+    for name in ("calm", "liquidity_drought", "dirty_data"):
+        assert not kinds[name] & (shocks | actions), name
+    ev = runs["rate_shock"].events
+    assert kinds["rate_shock"] & (shocks | actions) == {"rate_shock"}
+    assert ev.loc[ev["event_type"] == "rate_shock", "value"].tolist() == [RATE_SHOCK_SIZE]
+    ev = runs["credit_stress"].events
+    assert kinds["credit_stress"] & (shocks | actions) == {"credit_stress"}
+    size = ev.loc[ev["event_type"] == "credit_stress", "value"].tolist()
+    assert size == [pytest.approx(CREDIT_STRESS_MULTIPLE * SMALL.events.credit_stress_size)]
+    assert size[0] > SMALL.events.credit_stress_size
+    assert kinds["downgrade_wave"] & (shocks | actions) == {"rating_downgrade"}
+    calm_trades = len(runs["calm"].trades)
+    assert len(runs["liquidity_drought"].trades) < 0.4 * calm_trades
+    fat = {
+        n: int(runs[n].events["event_type"].str.startswith("fat_finger").sum())
+        for n in ("calm", "dirty_data")
+    }
+    assert fat["dirty_data"] > 3 * max(fat["calm"], 1)
+    base = runs["baseline"]
+    for name, r in runs.items():
+        if name == "baseline":
+            continue
+        same = r.events.reset_index(drop=True).equals(base.events.reset_index(drop=True)) and (
+            r.trades.reset_index(drop=True).equals(base.trades.reset_index(drop=True))
+        )
+        assert not same, name
+
+
 # --- misc ---------------------------------------------------------------------------------------
 
 

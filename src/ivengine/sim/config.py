@@ -227,6 +227,7 @@ class SimConfig:
 
 SCENARIOS: tuple[str, ...] = (
     "baseline",
+    "calm",
     "rate_shock",
     "credit_stress",
     "liquidity_drought",
@@ -235,27 +236,57 @@ SCENARIOS: tuple[str, ...] = (
 )
 
 
+RATE_SHOCK_SIZE = 0.0150
+"""rate_shock preset: one +150 bp move of the curve level."""
+CREDIT_STRESS_MULTIPLE = 3.0
+"""credit_stress preset: a credit factor jump this many times the baseline one."""
+
+
 def scenario_config(name: str, base: SimConfig | None = None) -> SimConfig:
-    """Preset for a named stress scenario, derived from ``base`` (default: the defaults)."""
+    """Preset for a named scenario, derived from ``base`` (default: the defaults).
+
+    baseline keeps the default events (rate shock, credit stress, rating actions). Every other
+    preset starts from calm (all of them off) and adds exactly one effect, so each scenario
+    isolates one stress. The random streams are drawn the same way in every preset.
+    """
     cfg = base or SimConfig()
     r = dataclasses.replace
     if name == "baseline":
         return cfg
+    calm = r(
+        cfg,
+        events=r(
+            cfg.events,
+            rate_shock_enabled=False,
+            credit_stress_enabled=False,
+            downgrade_intensity=0.0,
+            upgrade_intensity=0.0,
+        ),
+    )
+    e = calm.events
+    if name == "calm":
+        return calm
     if name == "rate_shock":
-        return r(cfg, events=r(cfg.events, rate_shock_size=3 * cfg.events.rate_shock_size))
+        return r(calm, events=r(e, rate_shock_enabled=True, rate_shock_size=RATE_SHOCK_SIZE))
     if name == "credit_stress":
-        return r(cfg, events=r(cfg.events, credit_stress_size=3 * cfg.events.credit_stress_size))
-    if name == "liquidity_drought":
-        return r(cfg, trading=r(cfg.trading, intensity_multiplier=0.2))
-    if name == "dirty_data":
-        c = cfg.contamination
         return r(
-            cfg,
+            calm,
+            events=r(
+                e,
+                credit_stress_enabled=True,
+                credit_stress_size=CREDIT_STRESS_MULTIPLE * cfg.events.credit_stress_size,
+            ),
+        )
+    if name == "liquidity_drought":
+        return r(calm, trading=r(calm.trading, intensity_multiplier=0.2))
+    if name == "dirty_data":
+        c = calm.contamination
+        return r(
+            calm,
             contamination=r(
                 c, fat_finger_rate=10 * c.fat_finger_rate, duplicate_rate=10 * c.duplicate_rate
             ),
         )
     if name == "downgrade_wave":
-        e = cfg.events
-        return r(cfg, events=r(e, downgrade_intensity=5 * e.downgrade_intensity))
+        return r(calm, events=r(e, downgrade_intensity=5 * cfg.events.downgrade_intensity))
     raise ValueError(f"unknown scenario {name!r}; choose one of: {', '.join(SCENARIOS)}")

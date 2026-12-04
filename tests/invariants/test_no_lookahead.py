@@ -6,6 +6,7 @@ import copy
 import datetime as dt
 
 import pandas as pd
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -21,6 +22,7 @@ BASE = standard_market(n_issuers=9, n_days=30, seed=4)
     seed=st.integers(0, 10_000),
     method=st.sampled_from(engine.METHODS),
 )
+@pytest.mark.slow
 def test_perturbing_records_after_t_leaves_value_and_holdout_at_t_unchanged(
     cut: int, seed: int, method: str
 ) -> None:

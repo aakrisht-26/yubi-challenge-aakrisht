@@ -24,6 +24,7 @@ def mm_md():  # type: ignore[no-untyped-def]
     return mm, mm.market()
 
 
+@pytest.mark.slow
 def test_intervals_are_nested_for_every_bond_and_pair_of_levels(mm_md) -> None:  # type: ignore[no-untyped-def]
     mm, md = mm_md
     for t in mm.quote_days[60::5]:
@@ -137,3 +138,64 @@ def test_holdout_rows_carry_scores_and_calibrated_intervals(mm_md) -> None:  # t
         h["observed_spread"] <= h["spread_hi_99"]
     )
     assert covered.mean() > 0.8
+
+
+def test_issuer_switch_off_zeroes_issuer_effects_and_their_variance(mm_md) -> None:  # type: ignore[no-untyped-def]
+    import dataclasses
+
+    mm, md = mm_md
+    # Level index off: the index uses the previous surface + issuer fit, so with it on the
+    # surface legitimately depends on the issuer switch.
+    cfg = EngineConfig()
+    cfg = dataclasses.replace(cfg, level_index=dataclasses.replace(cfg.level_index, enabled=False))
+    off = dataclasses.replace(cfg, issuer=dataclasses.replace(cfg.issuer, enabled=False))
+    t = mm.quote_days[80]
+    v_on = engine.value(t, md, cfg).frame
+    v_off = engine.value(t, md, off).frame
+    assert (v_on["issuer_effect"].abs() > 0).any()
+    assert (v_off["issuer_effect"] == 0).all() and (v_off["var_issuer"] == 0).all()
+    np.testing.assert_allclose(  # the surface does not depend on the issuer switch
+        v_off["surface"].to_numpy(), v_on["surface"].to_numpy(), equal_nan=True
+    )
+
+
+def test_residual_switch_off_drops_the_residual_and_uses_its_unconditional_variance(mm_md) -> None:  # type: ignore[no-untyped-def]
+    import dataclasses
+
+    mm, md = mm_md
+    cfg = EngineConfig()
+    off = dataclasses.replace(cfg, residual=dataclasses.replace(cfg.residual, enabled=False))
+    t = mm.quote_days[80]
+    v = engine.value(t, md, off)
+    f = v.frame
+    assert (f["residual_effect"] == 0).all()
+    rated = f["spread"].notna()
+    np.testing.assert_allclose(
+        f.loc[rated, "spread"], (f["surface"] + f["issuer_effect"])[rated], rtol=0, atol=1e-12
+    )
+    np.testing.assert_allclose(f["var_residual"], v.diagnostics["sigma2_e"], rtol=1e-12)
+
+
+def test_value_reports_the_stress_factor_and_widths_scale_with_it(mm_md) -> None:  # type: ignore[no-untyped-def]
+    import dataclasses
+
+    mm, md = mm_md
+    t = mm.quote_days[80]
+    on = engine.value(t, md, EngineConfig()).frame
+    cfg_off = EngineConfig()
+    cfg_off = dataclasses.replace(
+        cfg_off, uncertainty=dataclasses.replace(cfg_off.uncertainty, vol_filter=False)
+    )
+    off = engine.value(t, md, cfg_off).frame
+    m = float(on["stress_factor"].iloc[0])
+    assert (on["stress_factor"] == m).all() and m > 0
+    assert (off["stress_factor"] == 1.0).all()
+    ok = on["spread_hi_90"].notna().to_numpy()
+    half = ((on["spread_hi_90"] - on["spread_lo_90"]) / 2).to_numpy()[ok]
+    est = engine.estimator_for(md, EngineConfig())
+    cal = engine._calibrator(est, "hier").calibration_at(day_key(t))
+    assert cal.scale == m
+    j = cal.levels.index(0.9)
+    q = np.array([cal.groups[str(g)].quantiles[j] for g in on["calib_group"]])
+    expected = (q * on["sigma_hat"].to_numpy() * m)[ok]
+    np.testing.assert_allclose(half, expected, rtol=0, atol=1e-12)

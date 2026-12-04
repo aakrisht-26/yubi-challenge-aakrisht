@@ -1,8 +1,9 @@
 """Prediction intervals in spread, yield and price, and confidence grades.
 
-For a bond with point spread s_hat, scale sigma_hat and calibrated quantile q at a level:
+For a bond with point spread s_hat, scale sigma_hat, calibrated quantile q at a level and stress
+factor m_t (1 without the volatility filter):
 
-    spread interval  [s_hat - q sigma_hat, s_hat + q sigma_hat]
+    spread interval  [s_hat - q sigma_hat m_t, s_hat + q sigma_hat m_t]
     eay              = curve_eay(tenor) + spread
     yield            = f ((1 + eay)^(1/f) - 1)            (the bond's own compounding f)
     price interval   [P(y_hi), P(y_lo)]                    (clean, bondmath)
@@ -76,7 +77,7 @@ def interval_block(
     half_width_bp = np.full(n, np.nan)
     for j, level in enumerate(calibration.levels):
         tag = level_tag(level)
-        width = q[:, j] * sigma_hat
+        width = q[:, j] * sigma_hat * calibration.scale
         ok = valid & np.isfinite(width)
         lo = np.where(ok, spread - width, np.nan)
         hi = np.where(ok, spread + width, np.nan)

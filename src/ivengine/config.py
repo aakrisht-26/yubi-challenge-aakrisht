@@ -63,6 +63,22 @@ class SurfaceConfig:
 
 
 @dataclass(frozen=True)
+class LevelIndexConfig:
+    enabled: bool = True
+    """Daily market level index: roll window observations to today's spread level before the
+    surface fit (see methodology section 6.1)."""
+    floor_bp: float = 10.0
+    """Only observations whose previous fitted spread is at least this enter the index."""
+    kappa: float = 5.0
+    """Shrinkage of the daily index return toward 0: factor n_eff / (n_eff + kappa), where n_eff
+    is the effective number of the day's observations."""
+    min_obs: int = 5
+    """A day with fewer usable observations carries the index forward (as the stress factor)."""
+    min_return: float = -0.9
+    """Guard only: a daily return below this is raised to it, so the index stays positive."""
+
+
+@dataclass(frozen=True)
 class IssuerConfig:
     lookback_days: int = 250
     half_life_days: float = 60.0
@@ -71,6 +87,9 @@ class IssuerConfig:
     kappa_default: float = 5.0
     """Used when the method-of-moments estimate is undefined (too few issuers)."""
     min_issuers_for_kappa: int = 5
+    enabled: bool = True
+    """Ablation switch: False sets every issuer effect and its variance to 0 (the bond residual
+    then absorbs the issuer component)."""
 
 
 @dataclass(frozen=True)
@@ -91,6 +110,9 @@ class ResidualConfig:
     """Largest lag (business days) used for residual pairs and autocovariance bins."""
     stale_days: int = 20
     """Flag STALE when the last observation is older than this."""
+    enabled: bool = True
+    """Ablation switch: False drops the bond residual from the point estimate and treats its
+    variance as unconditional (sigma2_e), as for a never-traded bond."""
 
 
 @dataclass(frozen=True)
@@ -113,6 +135,13 @@ class UncertaintyConfig:
     aci: bool = True
     """Adaptive conformal inference on the miscoverage level, per group and level."""
     aci_gamma: float = 0.005
+    vol_filter: bool = True
+    """Volatility-filtered conformal: scores are divided by a daily market stress factor m_d and
+    intervals are rescaled by m_t (see uncertainty/volatility.py)."""
+    vol_lambda: float = 0.94
+    """EWMA decay of the stress factor (the RiskMetrics daily value, not tuned)."""
+    vol_min_scores: int = 5
+    """A day with fewer hold-out scores carries the stress factor forward."""
     alpha_min: float = 0.001
     alpha_max: float = 0.999
     grade_level: float = 0.90
@@ -128,6 +157,7 @@ class EngineConfig:
     curve: CurveConfig = field(default_factory=CurveConfig)
     observations: ObservationConfig = field(default_factory=ObservationConfig)
     surface: SurfaceConfig = field(default_factory=SurfaceConfig)
+    level_index: LevelIndexConfig = field(default_factory=LevelIndexConfig)
     issuer: IssuerConfig = field(default_factory=IssuerConfig)
     residual: ResidualConfig = field(default_factory=ResidualConfig)
     matrix: MatrixConfig = field(default_factory=MatrixConfig)

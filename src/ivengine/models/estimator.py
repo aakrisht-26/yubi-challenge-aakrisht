@@ -36,10 +36,11 @@ from ivengine.config import EngineConfig
 from ivengine.curves import CurveBook
 from ivengine.data import MarketData
 from ivengine.data.schema import Seniority, rating_ordinal
+from ivengine.models.level import level_return
 from ivengine.models.matrix import MatrixFit, fit_matrix, tenor_bucket
 from ivengine.models.observations import ObservationSet, build_observations
 from ivengine.models.residual import ResidualDynamics, fit_autocov, fit_naive
-from ivengine.models.shrinkage import IssuerEffects, issuer_effects
+from ivengine.models.shrinkage import IssuerEffects, issuer_effects, no_issuer_effects
 from ivengine.models.surface import Surface, fit_surface
 
 FloatArray = NDArray[np.float64]
@@ -85,6 +86,8 @@ class DayFit:
     matrix: MatrixFit | None
     dynamics: ResidualDynamics | None = None
     median_notional: float = 1.0
+    level: float = 1.0
+    """Market level index I_t the surface was fitted at (1.0 without the level index)."""
 
 
 @dataclass
@@ -171,6 +174,11 @@ class Estimator:
         self.holdout_cache: dict[tuple[str, int], pd.DataFrame] = {}
         self.calibrators: dict[str, Any] = {}
         self._built = False
+        self._lvl_days: list[int] = []
+        self._lvl_values: list[float] = []
+        self._lvl_prev: dict[int, DayFit | None] = {}
+        self.level_returns: dict[int, tuple[float, float]] = {}
+        """Per observation day: (index return g_d, effective number of observations)."""
         self.outliers: list[OutlierRecord] = []
         self.observations: ObservationSet | None = None
 
@@ -223,6 +231,7 @@ class Estimator:
         self.o_u_own = np.full(n, np.nan)
         self.o_e_own = np.full(n, np.nan)
         self.o_prev = np.full(n, -1, dtype=np.int64)  # previous clean obs of the same bond
+        self.o_level = np.full(n, np.nan)  # level index of the observation's own day
         self._last_clean = np.full(len(self.isins), -1, dtype=np.int64)
         self._bond_clean_rows: list[list[int]] = [[] for _ in self.isins]
         self._bond_clean_days: list[list[int]] = [[] for _ in self.isins]
@@ -248,6 +257,9 @@ class Estimator:
     def _process(self, d: int) -> None:
         cfg = self.cfg.observations
         rows = self._rows_on(d)
+        level_prev = self._level_at(d)
+        self.o_level[rows] = level_prev  # provisional, until day d's return is known
+        final_prev = self._last_fit
         cand = rows[(self.o_ord[rows] > 0) & np.isfinite(self.o_spread[rows])]
         if cand.size:
             prev = self._last_fit
@@ -288,9 +300,56 @@ class Estimator:
                 self._last_clean[bnd] = row
                 self._bond_clean_rows[bnd].append(row)
                 self._bond_clean_days[bnd].append(d)
+        g, n_eff = self._day_return(d, rows[self.o_clean[rows]], final_prev)
+        level = level_prev * (1.0 + g)
+        self.o_level[rows] = level
+        self._lvl_days.append(d)
+        self._lvl_values.append(level)
+        self._lvl_prev[d] = final_prev
+        self.level_returns[d] = (g, n_eff)
         fit = self._fit_core(d, store=True)
         self.history.put(fit)
         self._last_fit = fit
+
+    # --- market level index ---------------------------------------------------------------------
+
+    def _day_return(self, d: int, rows: IntArray, prev: DayFit | None) -> tuple[float, float]:
+        """Index return of day d from ``rows`` against the previous final fit (models/level.py)."""
+        lc = self.cfg.level_index
+        if not lc.enabled or prev is None or prev.surface is None or prev.issuer is None:
+            return 0.0, 0.0
+        if rows.size == 0:
+            return 0.0, 0.0
+        fitted = (
+            prev.surface.value(
+                self.o_ord[rows], self.o_sector[rows], self.o_seniority[rows], self.o_lt[rows]
+            )
+            + prev.issuer.u[self.o_issuer[rows]]
+        )
+        w = self._weights(rows, d, self.cfg.surface.half_life_days)
+        return level_return(self.o_spread[rows], fitted, w, lc)
+
+    def _level_at(self, d: int, exclude: IntArray | None = None) -> float:
+        """I_t: the index after the last processed observation day <= d.
+
+        With ``exclude`` and d an observation day, day d's return is recomputed without the
+        excluded rows (hold-out folds never inform their own level).
+        """
+        j = bisect.bisect_right(self._lvl_days, d)
+        if j == 0:
+            return 1.0
+        if exclude is not None and exclude.size and self._lvl_days[j - 1] == d:
+            base = self._lvl_values[j - 2] if j >= 2 else 1.0
+            today = self._rows_on(d)
+            today = today[self.o_clean[today] & ~np.isin(today, exclude)]
+            g, _ = self._day_return(d, today, self._lvl_prev.get(d))
+            return base * (1.0 + g)
+        return self._lvl_values[j - 1]
+
+    def level_at(self, d: int) -> float:
+        """Market level index at calendar day d (1.0 when the index is switched off)."""
+        self.advance(d)
+        return self._level_at(d) if self.cfg.level_index.enabled else 1.0
 
     def fit_at(self, day: int) -> DayFit:
         """The fit as of a business day (observation day or not), memoized."""
@@ -332,18 +391,24 @@ class Estimator:
         sc, ic, rc = self.cfg.surface, self.cfg.issuer, self.cfg.residual
         rows = self._window(d, sc.lookback_days, exclude)
         w = self._weights(rows, d, sc.half_life_days)
+        level = 1.0
+        y = self.o_spread[rows]
+        if self.cfg.level_index.enabled:
+            # Roll every earlier observation to day d's level; day-d observations stay as they are.
+            level = self._level_at(d, exclude)
+            y = y * np.where(self.o_day[rows] == d, 1.0, level / self.o_level[rows])
         surface = fit_surface(
             self.o_ord[rows],
             self.o_sector[rows],
             self.o_seniority[rows],
             self.o_lt[rows],
-            self.o_spread[rows],
+            y,
             w,
             self.n_sectors,
             sc,
         )
         if surface is None:
-            return DayFit(d, None, None, rc.rho_default, True, 0, 0.0, 0.0, 0, None)
+            return DayFit(d, None, None, rc.rho_default, True, 0, 0.0, 0.0, 0, None, level=level)
         today = rows[self.o_day[rows] == d]
         s_loc = self.o_s_own.copy()
         s_loc[today] = surface.value(
@@ -354,6 +419,8 @@ class Estimator:
         w_i = self._weights(rows_i, d, ic.half_life_days)
         r = self.o_spread[rows_i] - s_loc[rows_i]
         issuer = issuer_effects(self.o_issuer[rows_i], r, w_i, self.n_issuers, ic)
+        if not ic.enabled:
+            issuer = no_issuer_effects(issuer)
         e_loc = self.o_e_own.copy()
         e_loc[today] = self.o_spread[today] - s_loc[today] - issuer.u[self.o_issuer[today]]
 
@@ -406,6 +473,7 @@ class Estimator:
             matrix,
             dynamics,
             median_notional,
+            level,
         )
 
     # --- per-bond history -----------------------------------------------------------------------
