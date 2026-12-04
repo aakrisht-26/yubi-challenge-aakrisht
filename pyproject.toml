@@ -8,7 +8,6 @@ authors = [{ name = "Aakrisht Yadav" }]
 dependencies = [
     "numpy==2.5.5",
     "pandas==3.1.2",
-    "scikit-learn==1.9.1",
     "scipy==1.18.1",
 ]
 
