@@ -194,6 +194,16 @@ class TradingConfig:
 @dataclass(frozen=True)
 class ContaminationConfig:
     fat_finger_rate: float = 0.003
+    """Share of trades with a wrong price."""
+    fat_finger_gross_share: float = 0.5
+    """Of those, the share of gross errors; the rest are subtle errors."""
+    gross_points_min: float = 2.0
+    gross_points_max: float = 5.0
+    """Gross error: clean price shifted by U(min, max) price points, random sign."""
+    subtle_yield_min: float = 0.0040
+    subtle_yield_max: float = 0.0120
+    """Subtle error: the trade's yield shifted by U(min, max) (40 to 120 bp), random sign,
+    then repriced with bondmath."""
     duplicate_rate: float = 0.005
     enabled: bool = True
 

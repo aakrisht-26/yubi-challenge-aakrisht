@@ -295,3 +295,11 @@ def test_quality_report_summary_counts_quarantine_reasons_and_duplicates() -> No
     text = report.summary()
     assert "quarantined rows: 1" in text and "unknown isin: 1" in text
     assert "exact duplicates removed: 1" in text and "trades.csv: 1" in text
+
+
+def test_header_only_trades_file_loads_as_an_empty_table(market_dir: Path) -> None:
+    write_lines(market_dir, "trades.csv", read_lines(market_dir, "trades.csv")[:1])
+    md, report = load_market_data(market_dir)
+    assert len(md.trades) == 0
+    assert list(md.trades.columns) == ["trade_id", "trade_date", "isin", "clean_price", "notional"]
+    assert report.quarantined_count == 0
