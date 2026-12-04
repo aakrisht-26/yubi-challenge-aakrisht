@@ -191,7 +191,8 @@ def _components(
     k = est.bond_issuer[bonds]
     surf = np.where(rated, fit.surface.value(o, sec, sen, lt), np.nan)
     var_s = np.where(rated, fit.surface.variance(o, sec, sen, lt), np.nan)
-    traded = last_rows >= 0
+    # Ablation switch: without the bond residual every bond is treated as never traded here.
+    traded = (last_rows >= 0) & est.cfg.residual.enabled
     gap = np.where(traded, d - _gather(est.o_bd, last_rows), 0).astype(np.float64)
     e_last = np.where(traded, _gather(est.o_e_own, last_rows), 0.0)
     sc = est.cfg.surface
@@ -384,6 +385,7 @@ def value(
             "staleness_bd": staleness,
             "last_obs_date": [est.o_date[r] if r >= 0 else None for r in last_rows],
             **interval_cols,
+            "stress_factor": np.nan if calibration is None else calibration.scale,
             "flags": [fl.join_flags(f) for f in flag_sets],
         }
     )
@@ -409,6 +411,7 @@ def value(
             ).sum()
         ),
         "calibration_n_pooled": None if calibration is None else calibration.n_pooled,
+        "stress_factor": None if calibration is None else calibration.scale,
         "fit_cache": {"hits": est.history.hits, "misses": est.history.misses},
     }
     return Valuations(t, method, frame, diagnostics)
@@ -552,13 +555,14 @@ def holdout(
     sig = out["sigma_hat"].to_numpy(dtype=np.float64)
     for j, level in enumerate(cal.levels):
         tag = level_tag(level)
-        width = q[:, j] * sig
+        width = q[:, j] * sig * cal.scale
         ok = np.isfinite(width) & np.isfinite(pred)
         out[f"spread_lo_{tag}"] = np.where(ok, pred - width, np.nan)
         out[f"spread_hi_{tag}"] = np.where(ok, pred + width, np.nan)
         out[f"alpha_eff_{tag}"] = [cal.groups[str(g)].alphas[j] for g in out["calib_group"]]
     out["calib_source"] = [cal.groups[str(g)].source[0] for g in out["calib_group"]]
     out["calib_n"] = [cal.groups[str(g)].n for g in out["calib_group"]]
+    out["stress_factor"] = cal.scale
     return out
 
 
@@ -592,8 +596,9 @@ def check_quote(
     """Pre-trade sanity check: conformal p-value of a quoted clean price.
 
     p = (1 + #{calibration scores >= score of the quote}) / (n + 1) in the bond's calibration set
-    (its staleness group, or the pooled set when the group is too small). Under exchangeability of
-    the quote's score with the calibration scores, P(p <= a) <= a for every a.
+    (its staleness group, or the pooled set when the group is too small). With the volatility
+    filter both the quote's score and the calibration scores are devolatilised. Under
+    exchangeability of the quote's score with the calibration scores, P(p <= a) <= a for every a.
     """
     cfg = config or EngineConfig()
     v = value(asof, market, cfg, method)
@@ -614,7 +619,12 @@ def check_quote(
     s_hat, sig = float(row["spread"]), float(row["sigma_hat"])
     cal = _calibrator(est, method).calibration_at(day_key(t))
     gc = cal.groups[str(row["calib_group"])]
-    score = abs(quote_spread - s_hat) / sig if np.isfinite(sig) and sig > 0 else float("nan")
+    # Devolatilised score, comparable with the (devolatilised) calibration scores.
+    score = (
+        abs(quote_spread - s_hat) / (sig * cal.scale)
+        if np.isfinite(sig) and sig > 0
+        else float("nan")
+    )
     if not np.isfinite(score) or len(gc.scores) == 0:
         p, verdict = float("nan"), "unavailable"
     else:

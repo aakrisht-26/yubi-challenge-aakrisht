@@ -18,6 +18,11 @@ the group above the quantile actually applied,
 Days whose applied quantile is infinite do not update alpha. The state used at t is the one after
 the last observation day before t. Finally the quantiles are made non-decreasing across levels
 (cumulative maximum), because separate adaptive alphas can break the nesting.
+
+Volatility filter (``vol_filter``, see volatility.py): every score of day d is divided by the
+stress factor m_d computed from the days strictly before d, and the calibration at t carries
+``scale`` = m_t. Quantiles, Mondrian groups, ACI, nesting and p-values all work on the
+devolatilised scores; an interval is s_hat +/- q~ sigma_hat m_t.
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ from numpy.typing import NDArray
 from ivengine import flags as fl
 from ivengine.config import UncertaintyConfig
 from ivengine.uncertainty.conformal import GROUPS, POOLED, conformal_quantile, nest
+from ivengine.uncertainty.volatility import StressFactor
 
 FloatArray = NDArray[np.float64]
 ScoresFn = Callable[[int], tuple[NDArray[np.object_], FloatArray]]
@@ -66,6 +72,8 @@ class Calibration:
     levels: tuple[float, ...]
     groups: dict[str, GroupCalibration]
     n_pooled: int
+    scale: float = 1.0
+    """Stress factor m_t multiplying every interval half-width (1.0 without the filter)."""
 
 
 class Calibrator:
@@ -77,7 +85,19 @@ class Calibrator:
         self.cfg = cfg
         self._obs_days = obs_days
         self._scores_fn = scores_fn
+        self._raw: dict[int, tuple[NDArray[np.object_], FloatArray]] = {}
         self._scores: dict[int, tuple[NDArray[np.object_], FloatArray]] = {}
+        self.stress: StressFactor | None = (
+            StressFactor(
+                cfg.vol_lambda,
+                cfg.vol_min_scores,
+                cfg.calib_window_days,
+                obs_days,
+                lambda k: self.raw_scores(k)[1],
+            )
+            if cfg.vol_filter
+            else None
+        )
         self.levels = tuple(sorted(cfg.levels))
         self._alpha_nominal = np.array([1.0 - lv for lv in self.levels])
         state_groups = GROUPS if cfg.mondrian else (POOLED,)
@@ -87,11 +107,23 @@ class Calibrator:
         self._aci_states: list[dict[str, tuple[FloatArray, NDArray[np.bool_]]]] = []
         self._memo: dict[int, Calibration] = {}
 
-    def scores(self, key: int) -> tuple[NDArray[np.object_], FloatArray]:
-        if key not in self._scores:
+    def raw_scores(self, key: int) -> tuple[NDArray[np.object_], FloatArray]:
+        """Finite hold-out scores of observation day ``key`` and their groups."""
+        if key not in self._raw:
             groups, scores = self._scores_fn(key)
             ok = np.isfinite(scores)
-            self._scores[key] = (groups[ok], scores[ok])
+            self._raw[key] = (groups[ok], scores[ok])
+        return self._raw[key]
+
+    def scale_at(self, key: int) -> float:
+        """Stress factor m_t for valuation date ``key`` (1.0 without the filter)."""
+        return 1.0 if self.stress is None else self.stress.at(key)
+
+    def scores(self, key: int) -> tuple[NDArray[np.object_], FloatArray]:
+        """Calibration scores of day ``key``: raw, or divided by m_key with the filter."""
+        if key not in self._scores:
+            groups, raw = self.raw_scores(key)
+            self._scores[key] = (groups, raw / self.scale_at(key))
         return self._scores[key]
 
     def _window_scores(self, key: int) -> tuple[NDArray[np.object_], FloatArray]:
@@ -137,7 +169,7 @@ class Calibrator:
             out[g] = GroupCalibration(
                 g, tuple(src), len(ref_scores), nest(q), a.copy(), ref_scores, frozenset(flags)
             )
-        return Calibration(key, self.levels, out, len(pooled))
+        return Calibration(key, self.levels, out, len(pooled), self.scale_at(key))
 
     def _advance_aci(self, key: int) -> tuple[dict[str, FloatArray], dict[str, NDArray[np.bool_]]]:
         """ACI state after every observation day before ``key``."""

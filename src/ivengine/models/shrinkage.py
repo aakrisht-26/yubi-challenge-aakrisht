@@ -26,6 +26,7 @@ rho_max]; with fewer than ``min_pairs`` pairs the default is used and flagged.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -90,6 +91,14 @@ def issuer_effects(
     wk = np.bincount(issuer, weights=w, minlength=n_issuers)
     u = np.bincount(issuer, weights=w * r, minlength=n_issuers) / (wk + kap)
     return IssuerEffects(u, wk, kap, s2e, s2u, k_used)
+
+
+def no_issuer_effects(fitted: IssuerEffects) -> IssuerEffects:
+    """Ablation: every u_k = 0 with zero variance (kappa = inf), keeping the moment estimates."""
+    n = len(fitted.u)
+    return IssuerEffects(
+        np.zeros(n), np.zeros(n), math.inf, fitted.sigma2_eps, fitted.sigma2_u, fitted.n_issuers
+    )
 
 
 def estimate_rho(

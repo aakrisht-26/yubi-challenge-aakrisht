@@ -164,7 +164,11 @@ def test_aci_keeps_long_run_miss_rate_within_the_gibbs_candes_bound() -> None:
     stream = _stream(days, shift_at=300)
     gamma, alpha = 0.05, 0.1
     base = dataclasses.replace(
-        UncertaintyConfig(), mondrian=False, aci_gamma=gamma, calib_window_days=60
+        UncertaintyConfig(),
+        mondrian=False,
+        aci_gamma=gamma,
+        calib_window_days=60,
+        vol_filter=False,  # ACI alone; the filter has its own tests
     )
     aci = _calibrator(base, days, stream)
     plain = _calibrator(dataclasses.replace(base, aci=False), days, stream)

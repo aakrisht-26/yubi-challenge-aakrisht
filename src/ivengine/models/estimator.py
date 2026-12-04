@@ -39,7 +39,7 @@ from ivengine.data.schema import Seniority, rating_ordinal
 from ivengine.models.matrix import MatrixFit, fit_matrix, tenor_bucket
 from ivengine.models.observations import ObservationSet, build_observations
 from ivengine.models.residual import ResidualDynamics, fit_autocov, fit_naive
-from ivengine.models.shrinkage import IssuerEffects, issuer_effects
+from ivengine.models.shrinkage import IssuerEffects, issuer_effects, no_issuer_effects
 from ivengine.models.surface import Surface, fit_surface
 
 FloatArray = NDArray[np.float64]
@@ -354,6 +354,8 @@ class Estimator:
         w_i = self._weights(rows_i, d, ic.half_life_days)
         r = self.o_spread[rows_i] - s_loc[rows_i]
         issuer = issuer_effects(self.o_issuer[rows_i], r, w_i, self.n_issuers, ic)
+        if not ic.enabled:
+            issuer = no_issuer_effects(issuer)
         e_loc = self.o_e_own.copy()
         e_loc[today] = self.o_spread[today] - s_loc[today] - issuer.u[self.o_issuer[today]]
 
