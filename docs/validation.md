@@ -19,9 +19,9 @@ The criteria were set before the evaluation runs. No parameter was tuned on eval
 
 | check | criterion | result |
 | --- | --- | --- |
-| every staleness group, 90%, baseline and calm, 5 seeds (60 checks, merged illiquid group included) | within 3 points of 0.90, or the day-bootstrap interval contains 0.90 | 57 of 60 met. The 3 failures are over-coverage of never-traded bonds in calm (0.955, 0.950, 0.970, n 89 to 101); no group under-covers. Not met in full, diagnosis in finding 2. |
+| every staleness group, 90%, baseline and calm, 5 seeds (60 checks, merged illiquid group included) | within 3 points of 0.90, or the day-bootstrap interval contains 0.90 | 57 of 60 met. The 3 failures are over-coverage of never-traded bonds in calm (0.955, 0.950, 0.970, n 89 to 101); no group under-covers. Not met in full; accepted as a conservative known limitation (finding 2). |
 | overall coverage per level | no regression | baseline 90% 0.898 -> 0.900, calm 0.901 -> 0.902; every level in every scenario within 0.012 of its Step 05b value: met |
-| hold-out MAE | no regression beyond noise | baseline -0.04 bp (paired DM p 0.78), credit_stress 7.79 -> 7.57 bp; but calm +0.12 bp (p < 0.001), liquidity_drought +0.39 bp (p < 0.001), downgrade_wave +0.16 bp (p < 0.001): not met, diagnosis in finding 4 |
+| hold-out MAE | no regression beyond noise | baseline -0.04 bp (paired DM p 0.78), credit_stress 7.79 -> 7.57 bp; but calm +0.12 bp (p < 0.001), liquidity_drought +0.39 bp (p < 0.001), downgrade_wave +0.16 bp (p < 0.001): not met; accepted as the documented trade-off of the band indices, kappa_band = 5 kept (finding 4) |
 
 ## Findings
 

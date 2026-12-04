@@ -186,6 +186,22 @@ day. The guards, the no-lookahead rule and the fold exclusion apply per band. On
 market where AAA spreads jump +80%, A +70% and BBB +60%, the band returns on the day are 0.79,
 0.68 and 0.62; one global index gave 0.64 to every rating.
 
+**Trade-off of the band indices (accepted, kappa_band = 5 kept).** Each band index is estimated
+from about a third of the day's prints, so it is noisier than the global index, and kappa_band =
+5 shrinks it toward the global return only partly. Measured against the single global index on
+the same markets (paired day-block bootstrap and Diebold-Mariano on daily MAE, seed 20261206):
+
+| scenario | hold-out MAE change | fair MAE change |
+| --- | --- | --- |
+| baseline (common credit jump) | -0.04 bp, p 0.78 | -0.98 bp, p < 0.001 |
+| calm | +0.12 bp, p < 0.001 | +0.10 bp, p 0.003 |
+| liquidity_drought | +0.39 bp, p < 0.001 | +0.51 bp, p < 0.001 |
+| downgrade_wave | +0.16 bp, p < 0.001 | +0.04 bp, p 0.35 |
+
+The bands pay about 2% to 5% of MAE in markets where every rating moves alike, and remove most
+of the low-rating error after a common jump (fair MAE for BBB+ and below in baseline: 32.6 to
+20.5 bp). kappa_band was not changed after seeing these numbers.
+
 ## 7. Issuer effects (`models/shrinkage.py`)
 
 Residual of each observation against its own day's surface: r_i = spread_i - S_(day i)(x_i).
@@ -367,7 +383,9 @@ and 0.92 (docs/validation.md).
 never traded until its first print, and the fits are built on little history. Those scores are
 larger than later never-traded scores (calm, seed 20261206: 90% score quantile 2.56 on days 30
 to 69, 1.4 to 1.8 later). The 250-day window keeps them for a long time, so the never-traded
-intervals are conservative (calm: 90% coverage 0.95 to 0.97 on 3 of 5 seeds).
+intervals are conservative (calm: 90% coverage 0.95 to 0.97 on 3 of 5 seeds). This is accepted
+as a known limitation: the error is on the safe side (too wide, never too narrow), and censoring
+the warm-up period for the never-traded group is listed as future work (section 16).
 
 ### 13.4 Adaptive conformal inference
 
