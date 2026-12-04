@@ -4,10 +4,18 @@ Calibration set for valuation date t: the hold-out scores of the observation day
 ``calib_window_days`` business days strictly before t (no score dated t or later is used).
 
 Mondrian: one calibration set per staleness group (<=5, 6-20, 21-60, >60 business days since the
-previous observation, never traded before). A group's quantile is used at a level when the group
-has at least ``calib_min_group`` scores and a finite quantile; otherwise the pooled quantile is used
-and the bond is flagged GROUP_POOLED. If the pooled quantile is also infinite the interval bounds
-are NaN and the bond is flagged INSUFFICIENT_CALIBRATION.
+previous observation, never traded before). Per group and level the quantile comes from the first
+rung of this ladder that gives a finite quantile:
+
+1. the group's own scores in the standard window, if it has at least ``calib_min_group``;
+2. the group's own scores in the extended window (``calib_window_max`` business days);
+3. for the illiquid groups (>60 and never), their merged scores: standard window with at least
+   ``calib_min_group`` scores, else the extended window;
+4. the pooled scores of the standard window, flagged GROUP_POOLED;
+5. none: the bounds are NaN and the bond is flagged INSUFFICIENT_CALIBRATION.
+
+``source`` records the rung per level ("<group>", "<group>:extended", "illiquid",
+"illiquid:extended", "pooled", "none"). Every window ends strictly before t.
 
 Adaptive conformal inference (ACI, batch form) runs per group and level over observation days in
 date order. With alpha_t the level used on day t and miss_t the share of day t's hold-out scores in
@@ -29,6 +37,7 @@ from __future__ import annotations
 
 import bisect
 import datetime as dt
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -56,7 +65,8 @@ def calibration_start(key: int, business_days: int) -> int:
 class GroupCalibration:
     group: str
     source: tuple[str, ...]
-    """Per level: the group name, "pooled", or "none"."""
+    """Per level, the rung used: "<group>", "<group>:extended", "illiquid",
+    "illiquid:extended", "pooled" or "none"."""
     n: int
     """Scores in the set used at the 90% level (or the first level)."""
     quantiles: FloatArray
@@ -64,6 +74,8 @@ class GroupCalibration:
     scores: FloatArray
     """Sorted scores of the set used for p-values (group if usable, else pooled)."""
     flags: frozenset[str]
+    ref_source: str = ""
+    """The rung used at the reference (90%) level."""
 
 
 @dataclass(frozen=True)
@@ -126,8 +138,10 @@ class Calibrator:
             self._scores[key] = (groups, raw / self.scale_at(key))
         return self._scores[key]
 
-    def _window_scores(self, key: int) -> tuple[NDArray[np.object_], FloatArray]:
-        start = calibration_start(key, self.cfg.calib_window_days)
+    def _window_scores(
+        self, key: int, window: int | None = None
+    ) -> tuple[NDArray[np.object_], FloatArray]:
+        start = calibration_start(key, self.cfg.calib_window_days if window is None else window)
         days = [d for d in self._obs_days() if start <= d < key]
         if not days:
             return np.zeros(0, dtype=object), np.zeros(0)
@@ -140,34 +154,61 @@ class Calibrator:
         cfg = self.cfg
         groups, scores = self._window_scores(key)
         pooled = np.sort(scores)
+        if cfg.mondrian:
+            ext_groups, ext_scores = self._window_scores(
+                key, max(cfg.calib_window_max, cfg.calib_window_days)
+            )
+            illiquid = np.isin(groups, cfg.illiquid_groups)
+            ext_illiquid = np.isin(ext_groups, cfg.illiquid_groups)
+            merged_std = np.sort(scores[illiquid])
+            merged_ext = np.sort(ext_scores[ext_illiquid])
         out: dict[str, GroupCalibration] = {}
         level_ref = self.levels.index(0.9) if 0.9 in self.levels else 0
         for g in GROUPS:
             state = g if cfg.mondrian else POOLED
             a = alpha[state]
-            own = np.sort(scores[groups == g]) if cfg.mondrian else pooled
-            usable = cfg.mondrian and len(own) >= cfg.calib_min_group
+            # The ladder of candidate sets: (source label, sorted scores, needs min count).
+            rungs: list[tuple[str, FloatArray, bool]] = []
+            if cfg.mondrian:
+                rungs.append((g, np.sort(scores[groups == g]), True))
+                rungs.append((f"{g}:extended", np.sort(ext_scores[ext_groups == g]), False))
+                if g in cfg.illiquid_groups:
+                    rungs.append(("illiquid", merged_std, True))
+                    rungs.append(("illiquid:extended", merged_ext, False))
+            rungs.append((POOLED, pooled, False))
             q = np.empty(len(a))
             src: list[str] = []
+            used: list[FloatArray] = []
             flags: set[str] = set()
             for i, ai in enumerate(a):
-                qg = conformal_quantile(own, ai) if usable else np.inf
-                if usable and np.isfinite(qg):
-                    q[i] = qg
-                    src.append(g)
-                    continue
-                if cfg.mondrian:
+                chosen = ("none", pooled, math.inf)
+                for label, arr, needs_min in rungs:
+                    if needs_min and len(arr) < cfg.calib_min_group:
+                        continue
+                    qi = conformal_quantile(arr, ai)
+                    if np.isfinite(qi):
+                        chosen = (label, arr, qi)
+                        break
+                label, arr, qi = chosen
+                q[i] = qi
+                src.append(label)
+                used.append(arr)
+                if label == POOLED and cfg.mondrian:
                     flags.add(fl.GROUP_POOLED)
-                qp = conformal_quantile(pooled, ai)
-                q[i] = qp
-                src.append(POOLED if np.isfinite(qp) else "none")
-                if not np.isfinite(qp):
+                if label == "none":
                     flags.add(fl.INSUFFICIENT_CALIBRATION)
             if clipped[state].any():
                 flags.add(fl.ALPHA_CLIPPED)
-            ref_scores = own if src[level_ref] == g else pooled
+            ref_scores = used[level_ref] if used else pooled
             out[g] = GroupCalibration(
-                g, tuple(src), len(ref_scores), nest(q), a.copy(), ref_scores, frozenset(flags)
+                g,
+                tuple(src),
+                len(ref_scores),
+                nest(q),
+                a.copy(),
+                ref_scores,
+                frozenset(flags),
+                src[level_ref] if src else "none",
             )
         return Calibration(key, self.levels, out, len(pooled), self.scale_at(key))
 

@@ -68,7 +68,7 @@ def interval_block(
         q[i] = gc.quantiles
         alphas[i] = gc.alphas
         cols["calib_n"][i] = gc.n  # type: ignore[index]
-        cols["calib_source"][i] = gc.source[0] if len(set(gc.source)) == 1 else "mixed"  # type: ignore[index]
+        cols["calib_source"][i] = gc.ref_source  # type: ignore[index]
         flag_sets[i] |= gc.flags
     valid = np.isfinite(spread) & np.isfinite(sigma_hat)
     grade_idx = (
