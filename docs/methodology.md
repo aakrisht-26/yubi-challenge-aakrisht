@@ -159,6 +159,20 @@ recomputes day t's return without its own bonds, so a held-out bond never inform
 the shrinkage n_eff / (n_eff + kappa), about 0.8, leaves part of the move for the next day:
 day-0 MAE 74 bp (231 bp without the index), days +1 to +5 about 25 bp.
 
+**Known limitations** (measured, accepted):
+
+- **Partial same-day absorption of very large jumps.** kappa = 5 shrinks the day's return by
+  about n_eff / (n_eff + 5), about 0.8 with 26 prints a day. The rest of a very large move
+  reaches the surface the next day: on the 3x credit jump day hold-out coverage is 0 and MAE
+  74 bp (231 bp without the index), and coverage on days +1 to +5 is 0.96.
+- **One proportional move for every rating.** The index applies the same relative move to all
+  ratings. In the simulator the credit factor loading grows with the rating notch more slowly
+  than the spread level: the baseline jump adds 60 bp to a 5-year AAA spread of about 71 bp
+  (+85%) and 180 bp to a 5-year BBB spread of about 288 bp (+62%).
+  After the baseline credit jump, pre-jump BBB observations are rolled up too far, and BBB
+  valuations sit below fair value (about 5 price points for an 11-year BBB bond, report fan
+  chart 1) until those observations leave the 60-day window.
+
 ## 7. Issuer effects (`models/shrinkage.py`)
 
 Residual of each observation against its own day's surface: r_i = spread_i - S_(day i)(x_i).
@@ -420,7 +434,9 @@ the bond's valuation. It then gives the conformal p-value
 
 in the bond's calibration set (group, or pooled). Under exchangeability P(p <= a) <= a, so a
 genuine trade is flagged "suspicious" (p <= `check_alpha`) with probability at most `check_alpha`.
-A quote at the model price has score 0 and p = 1.
+A quote at the model price has score 0 and p = 1. With fewer than 1 / check_alpha - 1
+calibration scores (19 at 0.05) no quote can reach p <= check_alpha, so the verdict is
+"unavailable" rather than "consistent".
 
 ### 13.8 What is and is not guaranteed
 
@@ -526,3 +542,10 @@ freshly loaded MarketData (every past fit and hold-out); warm repeats the same d
 is the daily cycle `value(t)` then `holdout(t)` after a cold start. p50, p95 and p99 are over
 repeated runs. The scaling exponent b is the least-squares slope of log time on log live bonds.
 The environment (CPU, cores, RAM, OS, Python, NumPy, BLAS) is recorded with every run.
+
+## 16. Future work
+
+- Scale issuer effects and the last bond residual with the level index (a fully proportional
+  model); today they stay additive at their own day's level.
+- A rating-dependent level index (one index per rating bucket, or a loading that varies with the
+  rating) to remove the over-reaction of low-rated bonds to a common jump described in 6.1.
