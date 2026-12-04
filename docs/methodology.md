@@ -247,7 +247,8 @@ days strictly before t.
 k = ceil((n + 1)(1 - alpha)). If k > n then q = +inf: the bounds are NaN and the bond is flagged
 `INSUFFICIENT_CALIBRATION`; a finite bound is never invented.
 
-**Interval.** s_hat +/- q sigma_hat.
+**Interval.** s_hat +/- q sigma_hat, or s_hat +/- q~ sigma_hat m_t with the volatility filter
+(section 13.5).
 
 **Theorem (split conformal; Vovk et al. 2005, Lei et al. 2018).** If the calibration scores and the
 score of the new observation are exchangeable, then
@@ -291,7 +292,66 @@ clipping). Over any T days, without any distributional assumption:
 This is a long-run frequency guarantee. It says nothing about a given day, and with a small gamma
 it adapts slowly (alpha moves by at most gamma per day).
 
-### 13.5 Nesting, mapping and grades
+### 13.5 Volatility filter (`vol_filter`, on by default)
+
+**Why.** sigma_hat has no market-wide volatility term. In a stress period every hold-out score is
+larger by a common factor, so scores from a stress period are not exchangeable with scores from a
+calm period. Without a filter, a stress episode inside the 60-day window inflates the quantile
+for the following calm weeks (measured in Step 4: 98% coverage at the 90% level), and a stress
+episode that starts after a calm window gives intervals that are too narrow until the window
+refills.
+
+**Daily stress factor.** Model the hold-out scores of observation day d as z_j = m_d |eps_j| with
+eps_j exchangeable across days. If eps_j were standard normal, z_j^2 / m_d^2 would be chi-square
+with one degree of freedom (median 0.45494), so
+
+    v_d = median_j(z_j^2) / 0.45494                    (robust daily variance estimate)
+    m_next^2 = lambda m^2 + (1 - lambda) v_d,  lambda = 0.94
+
+The EWMA runs over observation days in date order. lambda is the RiskMetrics daily value, not
+tuned. Only ratios of m over time matter: the conformal quantile absorbs the level, so the normal
+assumption only sets the scale.
+
+- A day with fewer than `vol_min_scores` (5) finite scores, or with v_d not positive, carries m
+  forward.
+- Start: during the first `calib_window_days` business days after the first observation day, m^2
+  is the running mean of v over the days processed so far. At the end of that window it equals the
+  mean of v over the first calibration window, and the EWMA continues from there. Before any
+  usable day m = 1.
+- m_t at valuation date t uses only hold-outs from days strictly before t.
+
+**Devolatilised conformal.** Calibration scores are divided by their own day's factor,
+z~_j = z_j / m_(day j), each m computed only from days before that day. The conformal quantile q~
+of the devolatilised scores gives the interval
+
+    s_hat +/- q~ sigma_hat m_t
+
+Mondrian groups, the finite-sample rule, ACI (on devolatilised scores) and nesting are unchanged
+and sit on top. The quote check divides the quote's score by m_t as well.
+
+**Analogy: filtered historical simulation (Barone-Adesi et al. 1999; Hull and White 1998).** FHS
+Value-at-Risk divides past returns by the conditional volatility of their own day, takes the
+empirical quantile of these standardized returns, and rescales it by today's volatility forecast.
+Here the scores play the role of returns, the conformal quantile replaces the empirical quantile,
+and m_t replaces the GARCH or EWMA volatility. The exchangeability assumption moves from the raw
+scores to the devolatilised scores, which is weaker when volatility clusters.
+
+**Measured behaviour.**
+
+- Synthetic stream whose scale doubles at day 100 (30 scores per day, pooled over 20 streams),
+  coverage at 90% on days 15-29 after the shift: filtered 0.917, unfiltered 0.807.
+- After a doubling, m reaches m^2 = 1 + 3(1 - 0.94^k) after k days (m = 1.68 after 15 days), so
+  recovery is gradual. Then the first post-shift days stay in the window with devolatilised
+  scores that are too large, and the filtered version over-covers by about 1.5 to 4 points until
+  they leave the 60-day window.
+- On a stationary stream filtered and unfiltered coverage agree within 0.01.
+- In the simulated credit stress the spread level jumps on one day. The surface lags the jump (its
+  observation weights have a 20-day half-life), so hold-outs miss for about 5 days. v on those
+  days is large, m rises to about 4 to 7, and m then decays with half-life ln 0.5 / ln 0.94 = 11
+  observation days. Coverage recovers within days, but intervals stay wide and coverage is close
+  to 100% for several weeks after the event. Backtest numbers are in docs/validation.md.
+
+### 13.6 Nesting, mapping and grades
 
 **Nesting.** Separate adaptive alphas can produce a narrower interval at a higher level, so the
 quantiles are made non-decreasing across levels (cumulative maximum). This only widens intervals,
@@ -305,7 +365,7 @@ coverage transfers without loss.
 **Grade.** From the half-width of the `grade_level` (90%) yield interval: A, B, C up to
 `grade_thresholds_bp` (10, 25, 50 bp); D above, or when no finite interval exists.
 
-### 13.6 Quote check
+### 13.7 Quote check
 
 `engine.check_quote(isin, clean_price, asof)` computes the quote's spread and its score against
 the bond's valuation. It then gives the conformal p-value
@@ -316,7 +376,7 @@ in the bond's calibration set (group, or pooled). Under exchangeability P(p <= a
 genuine trade is flagged "suspicious" (p <= `check_alpha`) with probability at most `check_alpha`.
 A quote at the model price has score 0 and p = 1.
 
-### 13.7 What is and is not guaranteed
+### 13.8 What is and is not guaranteed
 
 **Guaranteed:**
 
@@ -330,7 +390,75 @@ A quote at the model price has score 0 and p = 1.
 
 - Coverage of the fair-value spread, which is unobservable.
 - Coverage for a particular bond or day.
-- Coverage when the regime changes inside the calibration window. Measured in Step 4: a credit
-  stress 10 days before a calm evaluation window inflated the quantiles and gave 98% coverage at
-  the 90% level, while calm periods without events were at nominal.
+- Coverage when the regime changes inside the calibration window. Measured in Step 4 without the
+  volatility filter: a credit stress 10 days before a calm evaluation window inflated the
+  quantiles and gave 98% coverage at the 90% level. The filter (13.5) restores exchangeability
+  when the change is a change of scale; over the full walk-forward horizon the 90% coverage is
+  at nominal (docs/validation.md), but around a one-day level jump intervals first under-cover
+  for a few days and then over-cover for several weeks.
+- Independence of misses across bonds and days: misses cluster (Christoffersen's test rejects),
+  because bonds share the surface and issuer effects and stress days affect everyone at once.
 - Calibration of the baselines beyond what their own scores support.
+
+## 14. Backtest and statistical validation (`backtest/`, `BacktestConfig`)
+
+**Walk-forward.** For each method and each business day t from day 70 (warm-up) to the end of the
+horizon: `value(t)` for every live bond and `holdout(t)` for the bonds that traded on t. Days run
+in date order, so ACI and the stress factor evolve exactly as in production. The engine never
+reads the truth folder; the backtest joins the true fair spreads to the engine output afterwards.
+The engine runs with levels 0.05, 0.10, ..., 0.95 and 0.99 (a superset of the report levels) so
+that one run also gives the calibration curve.
+
+**Targets.** Hold-out metrics compare with the observed trade spread, the target the intervals
+are calibrated for. Fair metrics compare every live bond-day with the simulator's fair spread;
+they are reported, not guaranteed.
+
+**Metrics** (overall, per staleness group and per rating bucket AAA, AA, A, BBB, BB and below,
+unrated): MAE, median absolute error and RMSE in bp; coverage per level with Wilson 95% intervals
+and n (rows without a finite interval are counted separately); mean and median width in bp of
+spread and yield and in price points; Winkler interval score
+W = (u - l) + (2/alpha)(l - y)1[y < l] + (2/alpha)(y - u)1[y > u].
+
+**Tests** (formulas in `backtest/stats.py`):
+
+- Kupiec POF likelihood ratio per level on the pooled hold-out misses, chi-square(1).
+- Christoffersen independence on the time-ordered miss sequence (date, then isin), chi-square(1),
+  and conditional coverage LR_pof + LR_ind, chi-square(2). Both treat hold-outs as one sequence;
+  same-day misses of different bonds are correlated, so rejections of independence are expected.
+- Diebold-Mariano on the daily mean absolute error differential (hier minus baseline, same
+  observations), Newey-West variance with floor(4 (T/100)^(2/9)) lags, two-sided normal p-value.
+- Circular moving-block bootstrap over days (block length ceil(T^(1/3)), 2,000 draws, seeded) for
+  the pooled MAE difference, 95% percentile interval.
+
+**Scenarios** (simulator presets): baseline (rate shock on day 130, credit stress on day 190,
+rating actions); calm (no rate shock, no credit stress, no rating actions, same random streams);
+rate_shock and credit_stress (3x the shock); liquidity_drought (trading intensity x0.2);
+dirty_data (10x fat-finger and duplicate rates); downgrade_wave (5x downgrade intensity).
+
+**Robustness.** baseline and calm on 5 fixed seeds; mean and standard deviation of the headline
+metrics.
+
+**Ablations** (config switches, baseline, hier only): `issuer.enabled = False` (every issuer
+effect and its variance set to 0, the residual absorbs the issuer component);
+`residual.enabled = False` (no bond residual in the point estimate, its variance taken as the
+unconditional sigma2_e); `uncertainty.vol_filter`, `uncertainty.mondrian`, `uncertainty.aci` off.
+
+**Parallelism and determinism.** Scenarios, seeds and ablations are independent tasks; `--jobs N`
+runs them in N spawned processes and assembles results in task order. Every random draw comes from
+an explicit seed, so `jobs = 1` and `jobs = 4` give byte-identical metrics.json and CSV files (a
+test checks this). Wall times go to timings.json only.
+
+**Event series.** Per method and day: hold-out count, hits and coverage per level, the rolling
+coverage over the last 10 evaluation days (pooled hits over pooled count) and the stress factor;
+windows from 10 days before to 40 days after each rate shock and credit stress. Rating actions are
+summarized by business days since the issuer's most recent action (0-5, 6-20, 21-60, none).
+
+## 15. Benchmarks (`bench/`)
+
+`ivengine bench` measures bondmath batch throughput (clean price, analytic risk, yield solving)
+at 1k, 10k and 100k bonds against a scalar Python loop, and engine latency on simulated markets of
+about 425, 2,000 and 10,000 bonds (120-business-day horizon). Cold is the first `value()` on a
+freshly loaded MarketData (every past fit and hold-out); warm repeats the same date; incremental
+is the daily cycle `value(t)` then `holdout(t)` after a cold start. p50, p95 and p99 are over
+repeated runs. The scaling exponent b is the least-squares slope of log time on log live bonds.
+The environment (CPU, cores, RAM, OS, Python, NumPy, BLAS) is recorded with every run.
