@@ -24,6 +24,7 @@ def mm_md():  # type: ignore[no-untyped-def]
     return mm, mm.market()
 
 
+@pytest.mark.slow
 def test_intervals_are_nested_for_every_bond_and_pair_of_levels(mm_md) -> None:  # type: ignore[no-untyped-def]
     mm, md = mm_md
     for t in mm.quote_days[60::5]:
@@ -143,7 +144,10 @@ def test_issuer_switch_off_zeroes_issuer_effects_and_their_variance(mm_md) -> No
     import dataclasses
 
     mm, md = mm_md
+    # Level index off: the index uses the previous surface + issuer fit, so with it on the
+    # surface legitimately depends on the issuer switch.
     cfg = EngineConfig()
+    cfg = dataclasses.replace(cfg, level_index=dataclasses.replace(cfg.level_index, enabled=False))
     off = dataclasses.replace(cfg, issuer=dataclasses.replace(cfg.issuer, enabled=False))
     t = mm.quote_days[80]
     v_on = engine.value(t, md, cfg).frame

@@ -63,6 +63,22 @@ class SurfaceConfig:
 
 
 @dataclass(frozen=True)
+class LevelIndexConfig:
+    enabled: bool = True
+    """Daily market level index: roll window observations to today's spread level before the
+    surface fit (see methodology section 6.1)."""
+    floor_bp: float = 10.0
+    """Only observations whose previous fitted spread is at least this enter the index."""
+    kappa: float = 5.0
+    """Shrinkage of the daily index return toward 0: factor n_eff / (n_eff + kappa), where n_eff
+    is the effective number of the day's observations."""
+    min_obs: int = 5
+    """A day with fewer usable observations carries the index forward (as the stress factor)."""
+    min_return: float = -0.9
+    """Guard only: a daily return below this is raised to it, so the index stays positive."""
+
+
+@dataclass(frozen=True)
 class IssuerConfig:
     lookback_days: int = 250
     half_life_days: float = 60.0
@@ -141,6 +157,7 @@ class EngineConfig:
     curve: CurveConfig = field(default_factory=CurveConfig)
     observations: ObservationConfig = field(default_factory=ObservationConfig)
     surface: SurfaceConfig = field(default_factory=SurfaceConfig)
+    level_index: LevelIndexConfig = field(default_factory=LevelIndexConfig)
     issuer: IssuerConfig = field(default_factory=IssuerConfig)
     residual: ResidualConfig = field(default_factory=ResidualConfig)
     matrix: MatrixConfig = field(default_factory=MatrixConfig)

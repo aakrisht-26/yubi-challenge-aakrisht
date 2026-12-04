@@ -395,6 +395,7 @@ def value(
         "curve_model": None if lookup.curve is None else lookup.curve.model,
         "kappa": None if fit.issuer is None else fit.issuer.kappa,
         "sigma2_eps": None if fit.issuer is None else fit.issuer.sigma2_eps,
+        "level_index": fit.level,
         "rho": fit.rho,
         "sigma2_e": fit.sigma2_e,
         "sigma2_eta": fit.sigma2_noise,
