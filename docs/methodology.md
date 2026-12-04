@@ -134,26 +134,46 @@ kappa is clipped to [`kappa_min`, `kappa_max`]. It is `kappa_default` with fewer
 
 Issuer variance: var_issuer = sigma2_eps / (W_k + kappa), with effective count n_eff = W_k.
 
-## 8. Bond residual and its decay
+## 8. Bond residual dynamics (`models/residual.py`, `ResidualConfig`)
 
-For each observation: e = spread - S_(day)(x) - u_k(day).
+For each observation: e_obs = spread - S_(day)(x) - u_k(day). The model treats e_obs as an AR(1)
+signal observed with trade noise, e_obs = e + eta:
 
-The decay rho minimizes sum (e2 - rho^gap e1)^2 over consecutive same-bond observation pairs:
+- e is stationary AR(1) in business days, Var(e) = sigma2_e, autocovariance sigma2_e rho^lag;
+- eta is noise with variance sigma2_eta for an observation of unit notional weight, independent
+  over time.
 
-- gap in bd, at most `pair_max_gap_days`;
-- rho bounded to [`rho_min`, `rho_max`];
-- with fewer than `min_pairs` pairs, `rho_default` is used (flag `RHO_DEFAULT`).
+Then c(0) = E[e_obs^2] = sigma2_e + sigma2_eta and c(lag) = sigma2_e rho^lag for lag >= 1. A
+pairwise regression of e_obs(t + lag) on e_obs(t) estimates rho^lag sigma2_e / (sigma2_e +
+sigma2_eta), so it is attenuated toward 0. The Step 3 estimator did exactly that.
 
-At valuation date t, for a bond whose last clean observation was at t_last:
+**Autocovariance fit** (method `autocov`, the default), on data dated on or before t, in the issuer
+window:
 
-    e(t) = e(t_last) * rho^(bd between t_last and t)
+1. Consecutive same-bond pairs with lag 1 .. `pair_max_gap_days` bd are binned by lag. c_l is the
+   mean of e1 e2 in bin l, and n_l is the number of pairs in it.
+2. For each rho, the best sigma2_e is closed-form:
+   sigma2_e(rho) = sum n_l c_l rho^l / sum n_l rho^(2l).
+3. rho minimizes sum n_l (c_l - sigma2_e(rho) rho^l)^2 over [`rho_min`, `rho_max`]. Lag 0 is not
+   used in the fit.
+4. c(0) = mean(e_obs^2) over the window, and sigma2_eta = max(c(0) - sigma2_e, (`noise_floor_bp`)^2).
+5. With fewer than `min_pairs` pairs: rho = `rho_default` and c(0) is split by `eta_share_default`
+   (flag `RHO_DEFAULT`).
 
-A never-traded bond has e = 0 (flag `NEVER_TRADED`). A bond is flagged `STALE` when its last
+**Prediction** at t for a bond last observed lag bd earlier, with notional weight
+n_eff = clip(sqrt(notional / median notional), 0.25, 4):
+
+    s      = sigma2_e / (sigma2_e + sigma2_eta / n_eff)       (signal-to-noise shrinkage)
+    e(t)   = rho^lag s e_last
+    var_residual = sigma2_e (1 - s rho^(2 lag))               (sigma2_e if never traded)
+
+var_residual is the posterior variance of the signal. It is non-decreasing in lag and reaches
+sigma2_e, the never-traded ceiling. Method `naive` keeps the Step 3 estimator (pairwise least
+squares for rho, s = 1, sigma2_e the weighted mean of e^2, noise the median print dispersion) for
+comparison.
+
+A bond with no observation has e = 0 (flag `NEVER_TRADED`). A bond is flagged `STALE` when its last
 observation is more than `stale_days` bd old.
-
-Residual variance: var_residual = sigma2_e (1 - rho^(2 gap)) for a traded bond and sigma2_e for
-a never-traded one. sigma2_e is the weighted mean of e^2 over the surface window. Trade noise
-var_noise is the median bond-day print dispersion in the window.
 
 ## 9. Point estimate
 
@@ -200,3 +220,117 @@ The result is predicted vs observed spread per bond, with the components, varian
 Daily fits are memoized in a FitHistory keyed by calendar day. A fit for day d reads only
 observations dated on or before d, so it is computed once and reused by every later valuation,
 hold-out and backtest. Estimators are cached per (MarketData object, EngineConfig).
+
+## 13. Uncertainty (`uncertainty/`, `UncertaintyConfig`)
+
+### 13.1 Target and scale
+
+The interval targets the spread at which the bond would next trade, which is observable. The
+fair-value spread is not directly observable, so its coverage is reported in the backtest but not
+guaranteed. The scale for each bond is the predictive standard deviation of that target:
+
+    sigma_hat^2 = var_surface + var_issuer + var_residual(lag) + sigma2_eta
+
+sigma2_eta is included because a trade is a noisy observation of the fair spread. Only
+var_residual depends on staleness, so sigma_hat is non-decreasing in staleness and is largest for
+never-traded bonds. For the baselines the same sigma_hat is used as the score scale.
+
+### 13.2 Split conformal calibration
+
+**Scores.** For every observation day d before t, `engine.holdout` predicts each observed bond
+without its own day-d observation. Score = |s_obs - s_hat| / sigma_hat.
+
+**Calibration set at t.** The scores of the observation days in the `calib_window_days` business
+days strictly before t.
+
+**Quantile.** With n scores, the level 1 - alpha quantile q is the k-th smallest score,
+k = ceil((n + 1)(1 - alpha)). If k > n then q = +inf: the bounds are NaN and the bond is flagged
+`INSUFFICIENT_CALIBRATION`; a finite bound is never invented.
+
+**Interval.** s_hat +/- q sigma_hat.
+
+**Theorem (split conformal; Vovk et al. 2005, Lei et al. 2018).** If the calibration scores and the
+score of the new observation are exchangeable, then
+
+    1 - alpha <= P(s_new in [s_hat - q sigma_hat, s_hat + q sigma_hat]) <= 1 - alpha + 1/(n + 1)
+
+The upper bound needs continuous scores (no ties). The guarantee is marginal: it averages over
+the calibration draw and over bonds. It is not a guarantee for any single bond or day.
+
+**Assumptions.** Exchangeability of scores across the calibration window and the valuation day.
+This holds approximately when the market regime is stable over the window. It is violated by
+regime changes (a rate shock, a credit-stress episode), by time dependence between nearby days,
+and by holding out bonds whose residuals are correlated with others through issuer effects.
+
+### 13.3 Mondrian groups
+
+Scores are calibrated separately per staleness group, by business days since the previous
+observation: <=5, 6-20, 21-60, >60, and never traded. For each group the theorem holds
+conditionally on the group (group-conditional coverage), under exchangeability within the group.
+
+A group is used at a level when it has at least `calib_min_group` scores and a finite quantile.
+Otherwise that level uses the pooled set (flag `GROUP_POOLED`). If the pooled quantile is also
+infinite, the bounds are NaN (flag `INSUFFICIENT_CALIBRATION`).
+
+### 13.4 Adaptive conformal inference
+
+ACI follows Gibbs and Candes (2021), in batch form. It runs per group and level over observation
+days in date order. After day d's hold-out scores are known:
+
+    alpha_(d+1) = clip(alpha_d + gamma (alpha - miss_d), alpha_min, alpha_max)
+
+- miss_d is the share of the group's day-d scores above the quantile actually applied on day d.
+- Days with an infinite applied quantile do not update alpha.
+- A clipped alpha is flagged `ALPHA_CLIPPED`.
+
+**Guarantee** (Gibbs and Candes 2021, Prop. 4.1, for alpha_t in [-gamma, 1 + gamma] without
+clipping). Over any T days, without any distributional assumption:
+
+    |(1/T) sum_t miss_t - alpha| <= (max(alpha_1, 1 - alpha_1) + gamma) / (gamma T)
+
+This is a long-run frequency guarantee. It says nothing about a given day, and with a small gamma
+it adapts slowly (alpha moves by at most gamma per day).
+
+### 13.5 Nesting, mapping and grades
+
+**Nesting.** Separate adaptive alphas can produce a narrower interval at a higher level, so the
+quantiles are made non-decreasing across levels (cumulative maximum). This only widens intervals,
+so every coverage bound above still holds.
+
+**Mapping.** Spread -> eay -> yield is strictly increasing and yield -> clean price is strictly
+decreasing. The yield interval is [y(s_lo), y(s_hi)] and the price interval is [P(y_hi), P(y_lo)]. A
+spread is inside its interval exactly when its yield is, and exactly when its price is, so
+coverage transfers without loss.
+
+**Grade.** From the half-width of the `grade_level` (90%) yield interval: A, B, C up to
+`grade_thresholds_bp` (10, 25, 50 bp); D above, or when no finite interval exists.
+
+### 13.6 Quote check
+
+`engine.check_quote(isin, clean_price, asof)` computes the quote's spread and its score against
+the bond's valuation. It then gives the conformal p-value
+
+    p = (1 + #{calibration scores >= score}) / (n + 1)
+
+in the bond's calibration set (group, or pooled). Under exchangeability P(p <= a) <= a, so a
+genuine trade is flagged "suspicious" (p <= `check_alpha`) with probability at most `check_alpha`.
+A quote at the model price has score 0 and p = 1.
+
+### 13.7 What is and is not guaranteed
+
+**Guaranteed:**
+
+- Finite-sample marginal coverage of the next observed trade spread, under exchangeability of
+  scores in the calibration window (per staleness group with Mondrian).
+- The ACI long-run miss-rate bound, without distributional assumptions.
+- Exact transfer of coverage from spread to yield to price.
+- Never a finite bound without enough calibration data.
+
+**Not guaranteed:**
+
+- Coverage of the fair-value spread, which is unobservable.
+- Coverage for a particular bond or day.
+- Coverage when the regime changes inside the calibration window. Measured in Step 4: a credit
+  stress 10 days before a calm evaluation window inflated the quantiles and gave 98% coverage at
+  the 90% level, while calm periods without events were at nominal.
+- Calibration of the baselines beyond what their own scores support.

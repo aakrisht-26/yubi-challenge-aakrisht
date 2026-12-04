@@ -25,6 +25,7 @@ from __future__ import annotations
 import bisect
 import datetime as dt
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -37,7 +38,8 @@ from ivengine.data import MarketData
 from ivengine.data.schema import Seniority, rating_ordinal
 from ivengine.models.matrix import MatrixFit, fit_matrix, tenor_bucket
 from ivengine.models.observations import ObservationSet, build_observations
-from ivengine.models.shrinkage import IssuerEffects, estimate_rho, issuer_effects
+from ivengine.models.residual import ResidualDynamics, fit_autocov, fit_naive
+from ivengine.models.shrinkage import IssuerEffects, issuer_effects
 from ivengine.models.surface import Surface, fit_surface
 
 FloatArray = NDArray[np.float64]
@@ -81,6 +83,8 @@ class DayFit:
     sigma2_noise: float
     n_window: int
     matrix: MatrixFit | None
+    dynamics: ResidualDynamics | None = None
+    median_notional: float = 1.0
 
 
 @dataclass
@@ -164,6 +168,8 @@ class Estimator:
             ords = [rating_ordinal(r) for r in g["rating"]]
             self._ratings[k] = (days, ords)
         self.history = FitHistory()
+        self.holdout_cache: dict[tuple[str, int], pd.DataFrame] = {}
+        self.calibrators: dict[str, Any] = {}
         self._built = False
         self.outliers: list[OutlierRecord] = []
         self.observations: ObservationSet | None = None
@@ -362,15 +368,20 @@ class Estimator:
         e2 = e_loc[rows_i[ok_pair]]
         e1 = e_loc[prev[ok_pair]]
         fin = np.isfinite(e1) & np.isfinite(e2)
-        rho, n_pairs, rho_default = estimate_rho(
-            e1[fin], e2[fin], gap[ok_pair][fin].astype(np.float64), rc
-        )
+        lags = gap[ok_pair][fin].astype(np.float64)
 
         e_win = e_loc[rows]
         fin_w = np.isfinite(e_win)
         sigma2_e = float(np.average(e_win[fin_w] ** 2, weights=w[fin_w])) if fin_w.any() else 0.0
         disp = self.o_disp[rows]
         sigma2_noise = float(np.median(disp[np.isfinite(disp)])) if np.isfinite(disp).any() else 0.0
+        if rc.method == "naive":
+            dynamics = fit_naive(e1[fin], e2[fin], lags, sigma2_e, sigma2_noise, rc)
+        else:
+            e_i = e_loc[rows_i]
+            c0 = float(np.mean(e_i[np.isfinite(e_i)] ** 2)) if np.isfinite(e_i).any() else 0.0
+            dynamics = fit_autocov(e1[fin], e2[fin], lags, c0, rc)
+        median_notional = float(np.median(self.o_notional[rows]))
         matrix = fit_matrix(
             self.o_ord[rows],
             tenor_bucket(self.o_tenor[rows], self.cfg.matrix.tenor_edges),
@@ -383,7 +394,18 @@ class Estimator:
             self.o_u_own[today] = issuer.u[self.o_issuer[today]]
             self.o_e_own[today] = e_loc[today]
         return DayFit(
-            d, surface, issuer, rho, rho_default, n_pairs, sigma2_e, sigma2_noise, len(rows), matrix
+            d,
+            surface,
+            issuer,
+            dynamics.rho,
+            dynamics.default,
+            dynamics.n_pairs,
+            dynamics.sigma2_e,
+            dynamics.sigma2_eta,
+            len(rows),
+            matrix,
+            dynamics,
+            median_notional,
         )
 
     # --- per-bond history -----------------------------------------------------------------------

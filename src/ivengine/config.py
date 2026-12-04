@@ -75,12 +75,20 @@ class IssuerConfig:
 
 @dataclass(frozen=True)
 class ResidualConfig:
+    method: str = "autocov"
+    """"autocov": noise-aware autocovariance fit with signal-to-noise shrinkage (default);
+    "naive": the Step 3 pairwise fit, kept for comparison."""
+    eta_share_default: float = 0.5
+    """Share of c(0) attributed to noise when too few pairs exist for the autocovariance fit."""
+    noise_floor_bp: float = 0.1
+    """Floor on the noise standard deviation (bp) when c(0) - sigma2_e is not positive."""
     rho_min: float = 0.5
     rho_max: float = 0.999
     rho_default: float = 0.97
     """Daily decay of the bond residual when fewer than ``min_pairs`` pairs are available."""
     min_pairs: int = 30
     pair_max_gap_days: int = 60
+    """Largest lag (business days) used for residual pairs and autocovariance bins."""
     stale_days: int = 20
     """Flag STALE when the last observation is older than this."""
 
@@ -92,6 +100,30 @@ class MatrixConfig:
 
 
 @dataclass(frozen=True)
+class UncertaintyConfig:
+    enabled: bool = True
+    levels: tuple[float, ...] = (0.50, 0.80, 0.90, 0.95, 0.99)
+    calib_window_days: int = 60
+    """Hold-out scores from the observation days in this many business days before t."""
+    calib_min_group: int = 50
+    """A staleness group needs this many scores to use its own quantile."""
+    mondrian: bool = True
+    """Separate calibration per staleness group (<=5, 6-20, 21-60, >60 bd, never traded)."""
+    staleness_edges: tuple[int, ...] = (5, 20, 60)
+    aci: bool = True
+    """Adaptive conformal inference on the miscoverage level, per group and level."""
+    aci_gamma: float = 0.005
+    alpha_min: float = 0.001
+    alpha_max: float = 0.999
+    grade_level: float = 0.90
+    grade_thresholds_bp: tuple[float, ...] = (10.0, 25.0, 50.0)
+    """Grade A/B/C when the half-width of the grade_level yield interval is at most these bp;
+    D above the last threshold or without a finite interval."""
+    check_alpha: float = 0.05
+    """check_quote verdict: a quote with conformal p-value <= check_alpha is flagged."""
+
+
+@dataclass(frozen=True)
 class EngineConfig:
     curve: CurveConfig = field(default_factory=CurveConfig)
     observations: ObservationConfig = field(default_factory=ObservationConfig)
@@ -99,4 +131,5 @@ class EngineConfig:
     issuer: IssuerConfig = field(default_factory=IssuerConfig)
     residual: ResidualConfig = field(default_factory=ResidualConfig)
     matrix: MatrixConfig = field(default_factory=MatrixConfig)
+    uncertainty: UncertaintyConfig = field(default_factory=UncertaintyConfig)
     holdout_folds: int = 5
