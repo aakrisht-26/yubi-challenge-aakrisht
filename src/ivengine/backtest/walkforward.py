@@ -27,6 +27,21 @@ from ivengine.uncertainty.intervals import level_tag
 RATING_BUCKETS: tuple[str, ...] = ("AAA", "AA", "A", "BBB", "BB and below", "unrated")
 
 
+RATING_BANDS: tuple[str, ...] = ("AAA to AA-", "A+ to A-", "BBB+ and below")
+"""The level-index rating bands (LevelIndexConfig.band_edges), for reporting."""
+
+
+def rating_band_label(bucket: str) -> str:
+    """Level-index band of a rating bucket ("unrated" stays unrated)."""
+    if bucket in ("AAA", "AA"):
+        return RATING_BANDS[0]
+    if bucket == "A":
+        return RATING_BANDS[1]
+    if bucket in ("BBB", "BB and below"):
+        return RATING_BANDS[2]
+    return "unrated"
+
+
 def rating_bucket(rating: object) -> str:
     """AAA, AA (AA+/AA/AA-), A, BBB, "BB and below" (sub-investment grade and D), "unrated"."""
     if not isinstance(rating, str) or not rating:
@@ -67,6 +82,7 @@ HOLDOUT_KEEP = (
     "sigma_hat",
     "score",
     "stress_factor",
+    "calib_source",
     "flags",
 )
 
@@ -78,8 +94,14 @@ def walk_forward(
     start_day: int,
     report_levels: tuple[float, ...],
     fair: pd.DataFrame | None = None,
+    value_methods: tuple[str, ...] | None = None,
 ) -> WalkForward:
-    """Run value() and holdout() for each method over the business days from ``start_day``."""
+    """Run value() and holdout() for each method over the business days from ``start_day``.
+
+    ``value_methods`` limits the daily valuation of every live bond (the fair-value metrics) to
+    those methods; hold-outs always run for every method. None values every method.
+    """
+    valued = methods if value_methods is None else value_methods
     all_days = business_dates(market)
     days = tuple(all_days[start_day:])
     levels = tuple(sorted(config.uncertainty.levels))
@@ -94,12 +116,14 @@ def walk_forward(
     v_parts: list[pd.DataFrame] = []
     for method in methods:
         for t in days:
-            v = engine.value(t, market, config, method).frame
             h = engine.holdout(t, market, config, method)
             if not h.empty:
                 keep = [c for c in HOLDOUT_KEEP if c in h.columns]
                 bounds = [f"spread_{s}_{tag}" for tag in tags for s in ("lo", "hi")]
                 h_parts.append(h[keep + bounds].copy())
+            if method not in valued:
+                continue
+            v = engine.value(t, market, config, method).frame
             if v.empty:
                 continue
             truth = fair_by_day.get(t)
@@ -143,4 +167,5 @@ def walk_forward(
     for frame in (holdouts, values):
         if not frame.empty:
             frame["rating_bucket"] = [rating_bucket(r) for r in frame["rating"]]
+            frame["rating_band"] = [rating_band_label(b) for b in frame["rating_bucket"]]
     return WalkForward(days, levels, tuple(report_levels), holdouts, values)

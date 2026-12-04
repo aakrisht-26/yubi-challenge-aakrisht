@@ -159,6 +159,49 @@ recomputes day t's return without its own bonds, so a held-out bond never inform
 the shrinkage n_eff / (n_eff + kappa), about 0.8, leaves part of the move for the next day:
 day-0 MAE 74 bp (231 bp without the index), days +1 to +5 about 25 bp.
 
+**Known limitations** (measured, accepted):
+
+- **Partial same-day absorption of very large jumps.** kappa = 5 shrinks the day's return by
+  about n_eff / (n_eff + 5), about 0.8 with 26 prints a day. The rest of a very large move
+  reaches the surface the next day: on the 3x credit jump day hold-out coverage is 0 and MAE
+  74 bp (231 bp without the index), and coverage on days +1 to +5 is 0.96.
+- **Within a band the move is still proportional.** Ratings inside one band share one relative
+  move (see the band indices below). After the baseline credit jump an 11-year BBB bond (report
+  fan chart 1) was valued 1.6 price points below fair on average over the next 60 days, against
+  4.7 points with one index for every rating.
+
+**Rating-band indices** (`level_index.band_edges`, default AAA to AA-, A+ to A-, BBB+ and
+below). The common credit factor does not move every rating by the same relative amount: in the
+simulator the baseline jump adds 60 bp to a 5-year AAA spread of about 71 bp (+85%) and 180 bp
+to a 5-year BBB spread of about 288 bp (+62%). One index rolled pre-jump BBB observations up too
+far. Each band b now has its own index; its daily return is the band's raw median shrunk toward
+the global return:
+
+    g_b = g_d + (m_b - g_d) n_b / (n_b + kappa_band),   kappa_band = kappa = 5
+    I_b,d = I_b,(d-1) (1 + g_b)
+
+A band with fewer than 5 usable prints follows the global return. Every observation is rolled
+with its own band's index, s_adj = s_obs I_b,t / I_b,(day of obs), where b is its band on its own
+day. The guards, the no-lookahead rule and the fold exclusion apply per band. On a synthetic
+market where AAA spreads jump +80%, A +70% and BBB +60%, the band returns on the day are 0.79,
+0.68 and 0.62; one global index gave 0.64 to every rating.
+
+**Trade-off of the band indices (accepted, kappa_band = 5 kept).** Each band index is estimated
+from about a third of the day's prints, so it is noisier than the global index, and kappa_band =
+5 shrinks it toward the global return only partly. Measured against the single global index on
+the same markets (paired day-block bootstrap and Diebold-Mariano on daily MAE, seed 20261206):
+
+| scenario | hold-out MAE change | fair MAE change |
+| --- | --- | --- |
+| baseline (common credit jump) | -0.04 bp, p 0.78 | -0.98 bp, p < 0.001 |
+| calm | +0.12 bp, p < 0.001 | +0.10 bp, p 0.003 |
+| liquidity_drought | +0.39 bp, p < 0.001 | +0.51 bp, p < 0.001 |
+| downgrade_wave | +0.16 bp, p < 0.001 | +0.04 bp, p 0.35 |
+
+The bands pay about 2% to 5% of MAE in markets where every rating moves alike, and remove most
+of the low-rating error after a common jump (fair MAE for BBB+ and below in baseline: 32.6 to
+20.5 bp). kappa_band was not changed after seeing these numbers.
+
 ## 7. Issuer effects (`models/shrinkage.py`)
 
 Residual of each observation against its own day's surface: r_i = spread_i - S_(day i)(x_i).
@@ -312,9 +355,37 @@ Scores are calibrated separately per staleness group, by business days since the
 observation: <=5, 6-20, 21-60, >60, and never traded. For each group the theorem holds
 conditionally on the group (group-conditional coverage), under exchangeability within the group.
 
-A group is used at a level when it has at least `calib_min_group` scores and a finite quantile.
-Otherwise that level uses the pooled set (flag `GROUP_POOLED`). If the pooled quantile is also
-infinite, the bounds are NaN (flag `INSUFFICIENT_CALIBRATION`).
+**Fallback ladder.** The guarantee needs only a finite quantile from scores exchangeable with the
+bond's own; `calib_min_group` (50) is a variance heuristic. Per group and level the quantile comes
+from the first rung that gives a finite quantile:
+
+1. the group's own scores in the standard window (60 business days), if it has at least
+   `calib_min_group` scores;
+2. the group's own scores in the extended window (`calib_window_max`, 250 business days), with any
+   number of scores;
+3. for the two illiquid groups (>60 and never traded) only: their merged scores, in the standard
+   window if that has at least `calib_min_group`, else in the extended window;
+4. the pooled scores of the standard window (flag `GROUP_POOLED`);
+5. none: NaN bounds (flag `INSUFFICIENT_CALIBRATION`).
+
+The ladder is per group: a thin group uses the merged illiquid set when its own rungs fail, even
+if the other illiquid group has enough scores of its own. Every window ends strictly before t.
+`calib_source` in the output records the rung used at 90% (`<group>`, `<group>:extended`,
+`illiquid`, `illiquid:extended`, `pooled`, `none`). The volatility filter, ACI and nesting are
+unchanged on top.
+
+**Why.** Before the ladder, the >60 and never-traded groups had fewer than 50 scores in the
+standard window and borrowed the pooled quantile, which is dominated by recently traded bonds
+with smaller scores. Their 90% coverage was 0.83 and 0.84 in baseline. With the ladder it is 0.93
+and 0.92 (docs/validation.md).
+
+**Known limitation: the start of the data.** In the first weeks of a dataset every bond counts as
+never traded until its first print, and the fits are built on little history. Those scores are
+larger than later never-traded scores (calm, seed 20261206: 90% score quantile 2.56 on days 30
+to 69, 1.4 to 1.8 later). The 250-day window keeps them for a long time, so the never-traded
+intervals are conservative (calm: 90% coverage 0.95 to 0.97 on 3 of 5 seeds). This is accepted
+as a known limitation: the error is on the safe side (too wide, never too narrow), and censoring
+the warm-up period for the never-traded group is listed as future work (section 16).
 
 ### 13.4 Adaptive conformal inference
 
@@ -420,7 +491,9 @@ the bond's valuation. It then gives the conformal p-value
 
 in the bond's calibration set (group, or pooled). Under exchangeability P(p <= a) <= a, so a
 genuine trade is flagged "suspicious" (p <= `check_alpha`) with probability at most `check_alpha`.
-A quote at the model price has score 0 and p = 1.
+A quote at the model price has score 0 and p = 1. With fewer than 1 / check_alpha - 1
+calibration scores (19 at 0.05) no quote can reach p <= check_alpha, so the verdict is
+"unavailable" rather than "consistent".
 
 ### 13.8 What is and is not guaranteed
 
@@ -526,3 +599,10 @@ freshly loaded MarketData (every past fit and hold-out); warm repeats the same d
 is the daily cycle `value(t)` then `holdout(t)` after a cold start. p50, p95 and p99 are over
 repeated runs. The scaling exponent b is the least-squares slope of log time on log live bonds.
 The environment (CPU, cores, RAM, OS, Python, NumPy, BLAS) is recorded with every run.
+
+## 16. Future work
+
+- Scale issuer effects and the last bond residual with the level index (a fully proportional
+  model); today they stay additive at their own day's level.
+- Censor the start of the data for the never-traded calibration group (13.3), so that the
+  warm-up period, when every bond looks never traded, does not widen never-traded intervals.

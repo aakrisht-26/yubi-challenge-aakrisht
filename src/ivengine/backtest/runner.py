@@ -10,6 +10,7 @@ depend on ``jobs``. Wall times go to timings.json, never into metrics.json.
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import multiprocessing
 import tempfile
 import time
@@ -24,10 +25,11 @@ import pandas as pd
 
 from ivengine.atomic import write_csv, write_json
 from ivengine.backtest import metrics as mx
-from ivengine.backtest.walkforward import business_dates, walk_forward
+from ivengine.backtest.walkforward import WalkForward, business_dates, walk_forward
 from ivengine.config import EngineConfig
 from ivengine.engine import METHODS
 from ivengine.sim import SimConfig, run_simulation
+from ivengine.uncertainty.conformal import GROUPS
 from ivengine.uncertainty.intervals import level_tag
 
 REPORT_LEVELS: tuple[float, ...] = (0.50, 0.80, 0.90, 0.95, 0.99)
@@ -155,7 +157,7 @@ def plan_tasks(cfg: BacktestConfig) -> list[Task]:
     return out
 
 
-def _read_truth(root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+def read_truth(root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     fair = pd.read_csv(root / "truth" / "fair_values.csv")
     events = pd.read_csv(root / "truth" / "events.csv", keep_default_na=False)
     fair["date"] = pd.to_datetime(fair["date"]).dt.date
@@ -163,7 +165,7 @@ def _read_truth(root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     return fair, events
 
 
-def _headline(tables: dict[str, pd.DataFrame], model: str = MODEL) -> dict[str, Any]:
+def headline(tables: dict[str, pd.DataFrame], model: str = MODEL) -> dict[str, Any]:
     """Headline numbers for the model (hier)."""
     out: dict[str, Any] = {}
     acc_h, acc_f = tables["accuracy_holdout"], tables["accuracy_fair"]
@@ -184,6 +186,18 @@ def _headline(tables: dict[str, pd.DataFrame], model: str = MODEL) -> dict[str, 
             out["holdout_width90_spread_bp_mean"] = float(r["width_spread_bp_mean"].iloc[0])
             out["holdout_width90_spread_bp_median"] = float(r["width_spread_bp_median"].iloc[0])
             out["winkler90_bp_mean"] = float(r["winkler_bp_mean"].iloc[0])
+    for g in (*GROUPS, mx.ILLIQUID_LABEL):
+        r = hc[
+            (hc["method"] == model)
+            & (hc["dimension"] == "staleness")
+            & (hc["group"] == g)
+            & (hc["level"] == 0.9)
+        ]
+        key = "illiquid" if g == mx.ILLIQUID_LABEL else g
+        out[f"cov90[{key}]"] = float(r["coverage"].iloc[0]) if len(r) else np.nan
+        out[f"cov90[{key}]_n"] = int(r["n"].iloc[0]) if len(r) else 0
+        out[f"cov90[{key}]_boot_lo"] = float(r["boot_lo"].iloc[0]) if len(r) else np.nan
+        out[f"cov90[{key}]_boot_hi"] = float(r["boot_hi"].iloc[0]) if len(r) else np.nan
     r = fc[(fc["method"] == model) & (fc["dimension"] == "all") & (fc["level"] == 0.9)]
     out["fair_cov90"] = float(r["coverage"].iloc[0]) if len(r) else np.nan
     for kind in ("spread_bp", "yield_bp", "price"):
@@ -201,17 +215,14 @@ def _headline(tables: dict[str, pd.DataFrame], model: str = MODEL) -> dict[str, 
     return out
 
 
-def run_task(task: Task, cfg: BacktestConfig) -> dict[str, Any]:
-    """Simulate, walk forward and evaluate one task. Returns headline, tables and wall time."""
-    start = time.perf_counter()
-    engine_cfg = _variant(task.variant, cfg.engine_config())
-    with tempfile.TemporaryDirectory(prefix="ive_bt_") as tmp:
-        root = Path(tmp)
-        run = run_simulation(root, seed=task.seed, scenario=task.scenario, config=cfg.sim_config())
-        fair, events = _read_truth(root)
-        market = run.market
-        wf = walk_forward(market, engine_cfg, task.methods, cfg.start_day, cfg.report_levels, fair)
-        all_days = business_dates(market)
+def evaluate(
+    wf: WalkForward,
+    events: pd.DataFrame,
+    all_days: list[dt.date],
+    methods: tuple[str, ...],
+    cfg: BacktestConfig,
+) -> dict[str, pd.DataFrame]:
+    """Every metric table of one walk-forward run (shared by the backtest and the demo)."""
     h, v = wf.holdouts, wf.values
     # Independent seeded streams for the three bootstraps (fixed order, so output is reproducible).
     rng_cmp, rng_h, rng_f = (
@@ -219,9 +230,9 @@ def run_task(task: Task, cfg: BacktestConfig) -> dict[str, Any]:
     )
     hc = mx.holdout_coverage(h, wf.levels, rng_h, cfg.bootstrap_reps)
     fc = mx.fair_coverage(v, wf.levels, cfg.report_levels, rng_f, cfg.bootstrap_reps)
-    baselines = tuple(m for m in task.methods if m != MODEL)
+    baselines = tuple(m for m in methods if m != MODEL)
     series = mx.daily_series(h, v, cfg.report_levels, cfg.rolling_days)
-    tables = {
+    return {
         "accuracy_holdout": mx.accuracy(h, "predicted_spread", "observed_spread"),
         "accuracy_fair": mx.accuracy(v, "spread", "fair_spread"),
         "coverage_holdout": hc[hc["level"].isin(cfg.report_levels)].reset_index(drop=True)
@@ -233,17 +244,31 @@ def run_task(task: Task, cfg: BacktestConfig) -> dict[str, Any]:
         "calibration_curve": mx.calibration_curve(hc, fc),
         "interval_tests": mx.interval_tests(h, cfg.report_levels),
         "comparisons": mx.comparisons(h, v, MODEL, baselines, rng_cmp, cfg.bootstrap_reps)
-        if MODEL in task.methods
+        if MODEL in methods
         else pd.DataFrame(),
         "series": series,
         "event_windows": mx.event_windows(series, events, all_days, cfg.event_window),
         "rating_events": mx.rating_event_study(h, events, 0.9),
         "flags": mx.flag_counts(v),
     }
+
+
+def run_task(task: Task, cfg: BacktestConfig) -> dict[str, Any]:
+    """Simulate, walk forward and evaluate one task. Returns headline, tables and wall time."""
+    start = time.perf_counter()
+    engine_cfg = _variant(task.variant, cfg.engine_config())
+    with tempfile.TemporaryDirectory(prefix="ive_bt_") as tmp:
+        root = Path(tmp)
+        run = run_simulation(root, seed=task.seed, scenario=task.scenario, config=cfg.sim_config())
+        fair, events = read_truth(root)
+        market = run.market
+        wf = walk_forward(market, engine_cfg, task.methods, cfg.start_day, cfg.report_levels, fair)
+        all_days = business_dates(market)
+    tables = evaluate(wf, events, all_days, task.methods, cfg)
     return {
         "task": dataclasses.asdict(task),
         "key": task.key,
-        "headline": _headline(tables),
+        "headline": headline(tables),
         "tables": tables,
         "evaluation_days": [wf.days[0].isoformat(), wf.days[-1].isoformat()] if wf.days else [],
         "seconds": time.perf_counter() - start,

@@ -396,6 +396,7 @@ def value(
         "kappa": None if fit.issuer is None else fit.issuer.kappa,
         "sigma2_eps": None if fit.issuer is None else fit.issuer.sigma2_eps,
         "level_index": fit.level,
+        "level_index_bands": list(fit.band_levels),
         "rho": fit.rho,
         "sigma2_e": fit.sigma2_e,
         "sigma2_eta": fit.sigma2_noise,
@@ -470,7 +471,9 @@ def _holdout_core(est: Estimator, key: int, method: str) -> pd.DataFrame:
         sel = rows[folds == f]
         if sel.size == 0:
             continue
-        fit = est._fit_core(key, exclude=sel)
+        # The fold's fit depends only on the day and the excluded rows, not on the method, so it
+        # is shared by every method's hold-out on this day.
+        fit = est.fold_fit(key, f, sel)
         bonds = est.o_bond[sel]
         ords = est.o_ord[sel]
         tau = est.o_tenor[sel]
@@ -561,7 +564,7 @@ def holdout(
         out[f"spread_lo_{tag}"] = np.where(ok, pred - width, np.nan)
         out[f"spread_hi_{tag}"] = np.where(ok, pred + width, np.nan)
         out[f"alpha_eff_{tag}"] = [cal.groups[str(g)].alphas[j] for g in out["calib_group"]]
-    out["calib_source"] = [cal.groups[str(g)].source[0] for g in out["calib_group"]]
+    out["calib_source"] = [cal.groups[str(g)].ref_source for g in out["calib_group"]]
     out["calib_n"] = [cal.groups[str(g)].n for g in out["calib_group"]]
     out["stress_factor"] = cal.scale
     return out
@@ -583,6 +586,8 @@ class QuoteCheck:
     calib_n: int
     verdict: str
     """"consistent" when p_value > check_alpha, "suspicious" otherwise, "unavailable" when the
+    calibration set is too small for any quote to reach p <= check_alpha (1 / (n + 1) >
+    check_alpha, that is n < 19 at the default 0.05), or when the
     quote or the model cannot be evaluated."""
 
 
@@ -630,7 +635,12 @@ def check_quote(
         p, verdict = float("nan"), "unavailable"
     else:
         p = conformal_pvalue(gc.scores, score)
-        verdict = "consistent" if p > cfg.uncertainty.check_alpha else "suspicious"
+        if 1.0 / (len(gc.scores) + 1) > cfg.uncertainty.check_alpha:
+            # Too few calibration scores: no quote could reach p <= check_alpha, so a
+            # "consistent" verdict would carry no information.
+            verdict = "unavailable"
+        else:
+            verdict = "consistent" if p > cfg.uncertainty.check_alpha else "suspicious"
     return QuoteCheck(
         isin,
         t,

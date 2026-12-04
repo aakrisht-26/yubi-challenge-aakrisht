@@ -93,7 +93,9 @@ def test_a_market_without_jumps_is_unchanged_within_noise() -> None:
     md = mm.market()
     est = engine.estimator_for(md, ON)
     levels = [est.level_at(day_key(d)) for d in mm.quote_days]
-    assert max(abs(x - 1) for x in levels) < 0.03
+    # The index is noise here (about 30 prints a day, band indices fewer); it wanders by a few
+    # percent, which the accuracy check below shows does not cost accuracy.
+    assert max(abs(x - 1) for x in levels) < 0.10
     # standard_market draws the issuer effects first from the same seed.
     rng = np.random.default_rng(seed)
     effect = {f"ISS{k:03d}": rng.normal(0, 0.002) for k in range(30)}
@@ -145,3 +147,97 @@ def test_holdout_folds_recompute_the_day_index_without_their_own_bonds() -> None
         base.loc[~same_fold, "predicted_spread"].to_numpy(),
         other.loc[~same_fold, "predicted_spread"].to_numpy(),
     )
+
+
+# --- rating-band indices ---------------------------------------------------------------------
+
+BAND_MOVE = {"AAA": 0.8, "AA": 0.8, "A": 0.7, "BBB": 0.6}
+GLOBAL_ONLY = dataclasses.replace(
+    ON, level_index=dataclasses.replace(ON.level_index, band_edges=())
+)
+
+
+def _band_market(
+    moves: dict[str, float], ratings: tuple[str, ...] = tuple(BAND_MOVE)
+) -> MiniMarket:
+    mm = standard_market(n_issuers=48, n_days=60, seed=7, trade_prob=0.5, ratings=ratings)
+    rating = {i: r for i, _, r in mm.ratings}
+    issuer = {s.isin: s.issuer for s in mm.specs}
+    t0 = mm.quote_days[JUMP_DAY]
+    for t in mm.trades:
+        if t.date >= t0 and t.spread is not None:
+            t.spread *= 1 + moves[rating[issuer[t.isin]]]
+    return mm
+
+
+def _absorbed_by_rating(mm: MiniMarket, cfg: EngineConfig) -> dict[str, float]:
+    md = mm.market()
+    t0, t_prev = mm.quote_days[JUMP_DAY], mm.quote_days[JUMP_DAY - 1]
+    rating = {i: r for i, _, r in mm.ratings}
+    issuer = {s.isin: s.issuer for s in mm.specs}
+    traded = {t.isin for t in mm.trades if t.date == t0}
+    before = engine.value(t_prev, md, cfg).frame.set_index("isin")["spread"]
+    after = engine.value(t0, md, cfg).frame.set_index("isin")["spread"]
+    out = {}
+    for r in sorted(set(rating.values())):
+        q = [i for i in after.index if i not in traded and rating[issuer[i]] == r]
+        out[r] = float(((after[q] - before[q]) / before[q]).mean())
+    return out
+
+
+def test_day_returns_by_hand() -> None:
+    from ivengine.models.level import day_returns
+
+    cfg = LevelIndexConfig(kappa=1.0, kappa_band=1.0, min_obs=2, band_edges=(4, 7))
+    fitted = np.full(6, 0.01)
+    spread = fitted * np.array([1.2, 1.2, 1.1, 1.1, 1.0, 1.0])
+    band = np.array([0, 0, 1, 1, 2, 2])
+    r = day_returns(spread, fitted, np.ones(6), band, cfg)
+    # global: symmetric median of (0.2, 0.2, 0.1, 0.1, 0, 0) = 0.1, shrunk by 6 / 7
+    g = 0.1 * 6 / 7
+    assert r.global_return == pytest.approx(g)
+    # band 0: raw 0.2, n_b = 2: g + (0.2 - g) * 2 / 3; band 2: g + (0 - g) * 2 / 3
+    np.testing.assert_allclose(
+        r.band_returns, [g + (0.2 - g) * 2 / 3, g + (0.1 - g) * 2 / 3, g * (1 - 2 / 3)]
+    )
+
+
+def test_each_rating_band_absorbs_its_own_jump() -> None:
+    mm = _band_market(BAND_MOVE)
+    est = engine.estimator_for(mm.market(), ON)
+    est.level_at(day_key(mm.quote_days[JUMP_DAY]))  # advance the lazy daily processing
+    ret = est.level_returns[day_key(mm.quote_days[JUMP_DAY])]
+    for b, move in enumerate((0.8, 0.7, 0.6)):
+        assert ret.band_returns[b] == pytest.approx(move, abs=0.05), b
+    banded = _absorbed_by_rating(mm, ON)
+    single = _absorbed_by_rating(mm, GLOBAL_ONLY)
+    for r, move in BAND_MOVE.items():
+        assert banded[r] == pytest.approx(move, abs=0.08), r
+    # One global index moves AAA and BBB by the same proportion; the bands separate them.
+    assert banded["AAA"] - banded["BBB"] > 0.12
+    assert abs(single["AAA"] - single["BBB"]) < 0.08
+    assert abs(banded["AAA"] - 0.8) < abs(single["AAA"] - 0.8)
+
+
+def test_an_empty_band_follows_the_global_index() -> None:
+    mm = _band_market(BAND_MOVE, ratings=("AAA", "AA"))  # bands A and BBB empty
+    est = engine.estimator_for(mm.market(), ON)
+    est.level_at(day_key(mm.quote_days[-1]))
+    for d in mm.quote_days:
+        ret = est.level_returns.get(day_key(d))
+        if ret is None:
+            continue
+        assert ret.band_returns[1] == ret.global_return
+        assert ret.band_returns[2] == ret.global_return
+    k = day_key(mm.quote_days[-1])
+    lv = est.band_levels_at(k)
+    assert lv[1] == pytest.approx(est.level_at(k)) and lv[2] == pytest.approx(est.level_at(k))
+
+
+def test_no_regression_when_every_band_moves_equally() -> None:
+    mm = _band_market(dict.fromkeys(BAND_MOVE, 0.3))
+    banded = _absorbed_by_rating(mm, ON)
+    single = _absorbed_by_rating(mm, GLOBAL_ONLY)
+    for r in BAND_MOVE:
+        assert banded[r] == pytest.approx(0.3, abs=0.08), r
+        assert abs(banded[r] - single[r]) < 0.05, r

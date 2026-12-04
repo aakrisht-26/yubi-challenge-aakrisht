@@ -13,7 +13,9 @@ concurrency:
 
 env:
   UV_VERSION: "0.11.26"
-  E2E_LIMIT_SECONDS: "170"
+  E2E_LIMIT_SECONDS: "150"
+  DEMO_LIMIT_SECONDS: "90"
+  IMAGE_LIMIT_MB: "680"
 
 jobs:
   quality:
@@ -40,6 +42,7 @@ jobs:
     timeout-minutes: 15
     env:
       HYPOTHESIS_PROFILE: ci
+      COVERAGE_FILE: cov/fast.coverage
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
@@ -48,14 +51,25 @@ jobs:
       - name: Sync environment
         run: uv sync --frozen
       - name: pytest (not slow)
-        run: uv run pytest -q -m "not slow" --cov=ivengine --cov-report=term-missing --durations=10
+        run: |
+          mkdir -p cov
+          uv run pytest -q -m "not slow" --cov=ivengine --cov-report=term-missing --durations=10
+      - name: Upload coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-fast
+          path: cov/fast.coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
 
-  slow-tests:
-    name: slow-tests (backtest, bench, long properties)
+  slow-tests-a:
+    name: slow-tests-a (backtest, bench, performance)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       HYPOTHESIS_PROFILE: ci
+      COVERAGE_FILE: cov/slow-a.coverage
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
@@ -64,10 +78,80 @@ jobs:
       - name: Sync environment
         run: uv sync --frozen
       - name: pytest (slow)
-        run: uv run pytest -q -m slow --cov=ivengine --cov-report=term-missing --durations=10
+        run: |
+          mkdir -p cov
+          uv run pytest -q -m slow tests/unit/test_backtest.py tests/unit/test_bench.py tests/unit/test_engine_performance.py --cov=ivengine --cov-report=term-missing --durations=10
+      - name: Upload coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-slow-a
+          path: cov/slow-a.coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  slow-tests-b:
+    name: slow-tests-b (demo, long properties)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HYPOTHESIS_PROFILE: ci
+      COVERAGE_FILE: cov/slow-b.coverage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Sync environment
+        run: uv sync --frozen
+      - name: pytest (slow)
+        run: |
+          mkdir -p cov
+          uv run pytest -q -m slow --ignore=tests/unit/test_backtest.py --ignore=tests/unit/test_bench.py --ignore=tests/unit/test_engine_performance.py --cov=ivengine --cov-report=term-missing --durations=10
+      - name: Upload coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-slow-b
+          path: cov/slow-b.coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  coverage:
+    name: coverage (combined, fail under 95%)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [tests, slow-tests-a, slow-tests-b]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Sync environment
+        run: uv sync --frozen
+      - name: Download coverage data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: cov
+          merge-multiple: true
+      - name: Combine and check
+        run: |
+          ls -la cov
+          uv run coverage combine --keep cov/fast.coverage cov/slow-a.coverage cov/slow-b.coverage
+          uv run coverage report --fail-under=95 | tee coverage.txt
+          total=$(awk '/^TOTAL/ {print $NF}' coverage.txt)
+          {
+            echo "### combined coverage"
+            echo ""
+            echo "| metric | value |"
+            echo "| --- | --- |"
+            echo "| combined line coverage (all three test jobs) | ${total} |"
+            echo "| minimum | 95% |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   docker-e2e:
-    name: docker-e2e (make run, cold, timed)
+    name: docker-e2e (make run, evaluator path, cold, timed)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -80,19 +164,61 @@ jobs:
       - name: Run make run and time it
         run: |
           start=$(date +%s.%N)
-          make run
+          make run 2>&1 | tee demo.log
           end=$(date +%s.%N)
           secs=$(awk -v s="$start" -v e="$end" 'BEGIN { printf "%.1f", e - s }')
+          demo=$(sed -n 's/^ivengine demo: done in \([0-9.]*\) s.*/\1/p' demo.log)
           echo "make run wall-clock: ${secs} s (limit ${E2E_LIMIT_SECONDS} s)"
+          echo "demo container run: ${demo} s (limit ${DEMO_LIMIT_SECONDS} s)"
           {
             echo "### docker e2e"
             echo ""
             echo "| metric | value |"
             echo "| --- | --- |"
-            echo "| make run wall-clock (cold) | ${secs} s |"
-            echo "| limit | ${E2E_LIMIT_SECONDS} s |"
+            echo "| make run wall-clock (cold build + demo) | ${secs} s |"
+            echo "| make run limit | ${E2E_LIMIT_SECONDS} s |"
+            echo "| demo container run | ${demo} s |"
+            echo "| demo limit | ${DEMO_LIMIT_SECONDS} s |"
+            echo ""
+            echo "| demo stage | seconds |"
+            echo "| --- | --- |"
+            sed -n 's/^  stage \(.*\): \([0-9.]*\) s$/| \1 | \2 |/p' demo.log
           } >> "$GITHUB_STEP_SUMMARY"
+          test -n "$demo" || { echo "::error::the demo did not finish"; exit 1; }
           if awk -v s="$secs" -v l="$E2E_LIMIT_SECONDS" 'BEGIN { exit !(s > l) }'; then
             echo "::error::make run took ${secs} s, above the ${E2E_LIMIT_SECONDS} s limit"
             exit 1
           fi
+          if awk -v s="$demo" -v l="$DEMO_LIMIT_SECONDS" 'BEGIN { exit !(s > l) }'; then
+            echo "::error::the demo took ${demo} s, above the ${DEMO_LIMIT_SECONDS} s limit"
+            exit 1
+          fi
+      - name: Image size
+        run: |
+          bytes=$(docker image inspect yubi-ive:local --format '{{.Size}}')
+          mb=$(awk -v b="$bytes" 'BEGIN { printf "%.0f", b / 1000000 }')
+          echo "image size: ${mb} MB (limit ${IMAGE_LIMIT_MB} MB)"
+          echo "| image size (uncompressed) | ${mb} MB (limit ${IMAGE_LIMIT_MB} MB) |" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$mb" -gt "$IMAGE_LIMIT_MB" ]; then
+            echo "::error::image is ${mb} MB, above ${IMAGE_LIMIT_MB} MB"
+            exit 1
+          fi
+      - name: Evaluator path on the fixture (read-only input)
+        run: |
+          mkdir -p e2e-out
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD/tests/fixtures/tiny_market:/data:ro" -v "$PWD/e2e-out:/app/out" \
+            yubi-ive:local value --data /data --asof 2025-02-18 --out /app/out
+          for f in valuations.csv valuations.json data_quality.json summary.json report.html; do
+            test -s "e2e-out/$f" || { echo "::error::missing e2e-out/$f"; exit 1; }
+          done
+          head -3 e2e-out/valuations.csv | cut -c1-160
+          docker run --rm -v "$PWD/tests/fixtures/tiny_market:/data:ro" yubi-ive:local \
+            check-quote --data /data --asof 2025-02-18 --isin INE001A07011 --price 101.10
+          set +e
+          docker run --rm -v "$PWD/tests/fixtures/tiny_market:/data:ro" yubi-ive:local \
+            value --data /data --asof not-a-date --out /tmp/x
+          code=$?
+          set -e
+          test "$code" -eq 2 || { echo "::error::expected exit 2 for a bad date, got $code"; exit 1; }
+          echo "| evaluator path (value on the fixture, read-only mount) | ok |" >> "$GITHUB_STEP_SUMMARY"

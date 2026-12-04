@@ -27,11 +27,13 @@ from ivengine.backtest.stats import (
     kupiec_pof,
     winkler_score,
 )
-from ivengine.backtest.walkforward import RATING_BUCKETS
+from ivengine.backtest.walkforward import RATING_BANDS, RATING_BUCKETS
 from ivengine.uncertainty.conformal import GROUPS, wilson_interval
 from ivengine.uncertainty.intervals import level_tag
 
 BP = 1e4
+ILLIQUID = (">60", "never")
+ILLIQUID_LABEL = "illiquid (>60 and never)"
 
 
 def _groups(df: pd.DataFrame) -> Iterator[tuple[str, str, pd.DataFrame]]:
@@ -41,10 +43,18 @@ def _groups(df: pd.DataFrame) -> Iterator[tuple[str, str, pd.DataFrame]]:
         sub = df[df["calib_group"] == g]
         if len(sub):
             yield "staleness", g, sub
+    sub = df[df["calib_group"].isin(ILLIQUID)]
+    if len(sub):
+        yield "staleness", ILLIQUID_LABEL, sub
     for b in RATING_BUCKETS:
         sub = df[df["rating_bucket"] == b]
         if len(sub):
             yield "rating", b, sub
+    if "rating_band" in df:
+        for b in RATING_BANDS:
+            sub = df[df["rating_band"] == b]
+            if len(sub):
+                yield "rating band", b, sub
 
 
 def _by_method(df: pd.DataFrame) -> Iterator[tuple[str, pd.DataFrame]]:
@@ -143,6 +153,11 @@ def holdout_coverage(
                 n, k = int(ok.sum()), int(cov.sum())
                 wl, wh = wilson_interval(k, n)
                 w_mean, w_median = width_stats((hi - lo)[ok] * BP)
+                sources = (
+                    sub["calib_source"].value_counts().sort_index()
+                    if "calib_source" in sub
+                    else pd.Series(dtype=int)
+                )
                 wink = winkler_score(lo[ok], hi[ok], y[ok], 1.0 - lv) * BP
                 rows.append(
                     {
@@ -161,6 +176,7 @@ def holdout_coverage(
                         "width_spread_bp_mean": w_mean,
                         "width_spread_bp_median": w_median,
                         "winkler_bp_mean": float(wink.mean()) if n else np.nan,
+                        "calib_sources": ";".join(f"{k}:{int(v)}" for k, v in sources.items()),
                     }
                 )
     return pd.DataFrame(rows)

@@ -1,4 +1,4 @@
-"""Smoke tests for the package scaffold and the CLI contract."""
+"""Smoke tests for the package and the CLI contract."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pytest
 import ivengine
 from ivengine import cli
 
-UNIMPLEMENTED = ["value"]
+COMMANDS = ["validate", "value", "check-quote", "demo", "simulate", "backtest", "bench"]
 
 
 def test_package_imports_and_exposes_version() -> None:
@@ -18,11 +18,24 @@ def test_package_imports_and_exposes_version() -> None:
     assert ivengine.__version__ == "0.1.0"
 
 
-def test_help_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_lists_every_command_and_the_exit_codes(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         cli.main(["--help"])
     assert exc.value.code == 0
-    assert "demo" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    for c in COMMANDS:
+        assert c in out
+    assert "3 data validation error" in out and "4 runtime error" in out
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_every_command_has_help_with_an_example(
+    command: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        cli.main([command, "--help"])
+    assert exc.value.code == 0
+    assert "example" in capsys.readouterr().out
 
 
 def test_version_flag_prints_version(capsys: pytest.CaptureFixture[str]) -> None:
@@ -32,31 +45,24 @@ def test_version_flag_prints_version(capsys: pytest.CaptureFixture[str]) -> None
     assert ivengine.__version__ in capsys.readouterr().out
 
 
-def test_demo_exits_zero_and_reports_scaffold_ok(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main(["demo"]) == 0
-    assert "scaffold ok" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("command", UNIMPLEMENTED)
-def test_unimplemented_subcommands_exit_two(
-    command: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert cli.main([command]) == 2
-    assert "not implemented yet" in capsys.readouterr().err
-
-
 def test_missing_subcommand_is_a_usage_error() -> None:
     with pytest.raises(SystemExit) as exc:
         cli.main([])
     assert exc.value.code == 2
 
 
-def test_module_entry_point_runs_demo_in_subprocess() -> None:
+def test_missing_required_argument_is_a_usage_error() -> None:
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["value", "--data", "x"])
+    assert exc.value.code == 2
+
+
+def test_module_entry_point_runs_in_a_subprocess() -> None:
     result = subprocess.run(
-        [sys.executable, "-m", "ivengine.cli", "demo"],
+        [sys.executable, "-m", "ivengine.cli", "--version"],
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == 0
-    assert "scaffold ok" in result.stdout
+    assert ivengine.__version__ in result.stdout
