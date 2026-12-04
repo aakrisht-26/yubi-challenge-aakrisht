@@ -466,7 +466,7 @@ def _holdout_core(est: Estimator, key: int, method: str) -> pd.DataFrame:
     order = np.argsort([est.isins[est.o_bond[r]] for r in rows], kind="stable")
     folds = np.empty(rows.size, dtype=np.int64)
     folds[order] = np.arange(rows.size) % cfg.holdout_folds
-    frames = []
+    parts: list[dict[str, Any]] = []
     for f in range(cfg.holdout_folds):
         sel = rows[folds == f]
         if sel.size == 0:
@@ -490,42 +490,48 @@ def _holdout_core(est: Estimator, key: int, method: str) -> pd.DataFrame:
             priced, _, _ = _price_block(est, bonds, t, spread, lookup.curve.eay(tau), price)
             spread = priced["spread"]
         error = spread - est.o_spread[sel]
-        frames.append(
-            pd.DataFrame(
-                {
-                    "asof": t,
-                    "method": method,
-                    "isin": [est.isins[b] for b in bonds],
-                    "issuer_id": [est.bond_issuer_id[b] for b in bonds],
-                    "fold": f,
-                    "observed_spread": est.o_spread[sel],
-                    "predicted_spread": spread,
-                    "error": error,
-                    "staleness_bd": staleness,
-                    "notional": est.o_notional[sel],
-                    "n_trades": est.o_ntrades[sel],
-                    "rating": [RATING_SCALE[o - 1] if o > 0 else None for o in ords],
-                    "flags": [fl.join_flags(s) for s in flag_sets],
-                    **{
-                        k: comps[k]
-                        for k in (
-                            "surface",
-                            "issuer_effect",
-                            "residual_effect",
-                            "var_surface",
-                            "var_issuer",
-                            "var_residual",
-                            "var_noise",
-                            "sigma_hat",
-                        )
-                    },
-                    "score": np.abs(error) / comps["sigma_hat"],
-                    "calib_group": staleness_group(staleness, cfg.uncertainty.staleness_edges),
-                }
-            )
+        parts.append(
+            {
+                "isin": [est.isins[b] for b in bonds],
+                "issuer_id": [est.bond_issuer_id[b] for b in bonds],
+                "fold": np.full(sel.size, f, dtype=np.int64),
+                "observed_spread": est.o_spread[sel],
+                "predicted_spread": spread,
+                "error": error,
+                "staleness_bd": staleness,
+                "notional": est.o_notional[sel],
+                "n_trades": est.o_ntrades[sel],
+                "rating": [RATING_SCALE[o - 1] if o > 0 else None for o in ords],
+                "flags": [fl.join_flags(s) for s in flag_sets],
+                **{
+                    k: comps[k]
+                    for k in (
+                        "surface",
+                        "issuer_effect",
+                        "residual_effect",
+                        "var_surface",
+                        "var_issuer",
+                        "var_residual",
+                        "var_noise",
+                        "sigma_hat",
+                    )
+                },
+                "score": np.abs(error) / comps["sigma_hat"],
+                "calib_group": staleness_group(staleness, cfg.uncertainty.staleness_edges),
+            }
         )
+    # One frame per day (folds concatenated in fold order, then sorted by isin): building a
+    # frame per fold costs more than the arithmetic.
+    cols: dict[str, Any] = {}
+    for name in parts[0]:
+        pieces = [p[name] for p in parts]
+        if isinstance(pieces[0], list):
+            cols[name] = [x for piece in pieces for x in piece]
+        else:
+            cols[name] = np.concatenate(pieces)
+    n = len(cols["isin"])
     out = (
-        pd.concat(frames, ignore_index=True)[HOLDOUT_COLUMNS]
+        pd.DataFrame({"asof": [t] * n, "method": [method] * n, **cols})[HOLDOUT_COLUMNS]
         .sort_values("isin", kind="stable")
         .reset_index(drop=True)
     )
@@ -554,20 +560,25 @@ def holdout(
     if out.empty or not cfg.uncertainty.enabled:
         return out
     cal = _calibrator(est, method).calibration_at(key)
-    q = np.array([cal.groups[str(g)].quantiles for g in out["calib_group"]])
+    group_cals = [cal.groups[str(g)] for g in out["calib_group"]]
+    q = np.array([gc.quantiles for gc in group_cals])
+    alphas = np.array([gc.alphas for gc in group_cals], dtype=np.float64)
     pred = out["predicted_spread"].to_numpy(dtype=np.float64)
     sig = out["sigma_hat"].to_numpy(dtype=np.float64)
+    # All interval columns are built first and joined once: inserting them one by one costs
+    # more than the arithmetic in a walk-forward with 20 levels.
+    cols: dict[str, Any] = {}
     for j, level in enumerate(cal.levels):
         tag = level_tag(level)
         width = q[:, j] * sig * cal.scale
         ok = np.isfinite(width) & np.isfinite(pred)
-        out[f"spread_lo_{tag}"] = np.where(ok, pred - width, np.nan)
-        out[f"spread_hi_{tag}"] = np.where(ok, pred + width, np.nan)
-        out[f"alpha_eff_{tag}"] = [cal.groups[str(g)].alphas[j] for g in out["calib_group"]]
-    out["calib_source"] = [cal.groups[str(g)].ref_source for g in out["calib_group"]]
-    out["calib_n"] = [cal.groups[str(g)].n for g in out["calib_group"]]
-    out["stress_factor"] = cal.scale
-    return out
+        cols[f"spread_lo_{tag}"] = np.where(ok, pred - width, np.nan)
+        cols[f"spread_hi_{tag}"] = np.where(ok, pred + width, np.nan)
+        cols[f"alpha_eff_{tag}"] = alphas[:, j]
+    cols["calib_source"] = [gc.ref_source for gc in group_cals]
+    cols["calib_n"] = [gc.n for gc in group_cals]
+    cols["stress_factor"] = cal.scale
+    return pd.concat([out, pd.DataFrame(cols, index=out.index)], axis=1)
 
 
 @dataclass(frozen=True)
