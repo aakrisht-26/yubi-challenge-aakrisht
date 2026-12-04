@@ -25,8 +25,8 @@ never sees that ground truth.
    second process at the same time as stage 3.
 5. **value**: every live bond on the last date, then fan charts, one quote check and the report.
 
-Runtime on GitHub `ubuntu-24.04` runners, cold build included: `make run` took 65.8
-to 110.0 s and the demo itself 36.8 to 84.3 s over three CI runs
+Runtime on GitHub `ubuntu-24.04` runners, cold build included: `make run` took 52.9
+to 110.0 s and the demo itself 34.4 to 84.3 s over five CI runs
 of this code (limit in the PDF: 3 minutes). Outputs stay inside the container unless you export
 them:
 
