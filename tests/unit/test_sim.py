@@ -259,6 +259,23 @@ def test_liquidity_drought_reduces_trading(tmp_path: Path) -> None:
     assert len(dry.trades) < 0.4 * len(base.trades)
 
 
+def test_calm_scenario_has_no_shocks_and_no_rating_actions() -> None:
+    base = generate_market(SMALL, seed=4)
+    calm = generate_market(scenario_config("calm", SMALL), seed=4)
+    kinds = set(calm.events["event_type"])
+    assert not kinds & {"rate_shock", "credit_stress", "rating_downgrade", "rating_upgrade"}
+    assert {"rate_shock", "credit_stress"} <= set(base.events["event_type"])
+    start = SMALL.calendar.start_date
+    assert (pd.to_datetime(calm.rating_actions["effective_date"]).dt.date < start).all()
+    assert (calm.curve_params["rate_shock"] == 0).all()
+    # Same random streams: the curve factors differ only from the shock day on.
+    shock_day = SMALL.events.rate_shock_day
+    pd.testing.assert_frame_equal(
+        calm.curve_params.iloc[:shock_day][["level", "slope", "curvature"]],
+        base.curve_params.iloc[:shock_day][["level", "slope", "curvature"]],
+    )
+
+
 # --- misc ---------------------------------------------------------------------------------------
 
 

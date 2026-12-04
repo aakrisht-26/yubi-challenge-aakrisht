@@ -227,6 +227,7 @@ class SimConfig:
 
 SCENARIOS: tuple[str, ...] = (
     "baseline",
+    "calm",
     "rate_shock",
     "credit_stress",
     "liquidity_drought",
@@ -241,6 +242,19 @@ def scenario_config(name: str, base: SimConfig | None = None) -> SimConfig:
     r = dataclasses.replace
     if name == "baseline":
         return cfg
+    if name == "calm":
+        # No rate shock, no credit stress, no rating actions. The random streams are drawn the
+        # same way, so the calm market is the baseline market without its events.
+        return r(
+            cfg,
+            events=r(
+                cfg.events,
+                rate_shock_enabled=False,
+                credit_stress_enabled=False,
+                downgrade_intensity=0.0,
+                upgrade_intensity=0.0,
+            ),
+        )
     if name == "rate_shock":
         return r(cfg, events=r(cfg.events, rate_shock_size=3 * cfg.events.rate_shock_size))
     if name == "credit_stress":

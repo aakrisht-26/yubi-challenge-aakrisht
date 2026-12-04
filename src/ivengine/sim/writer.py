@@ -11,8 +11,6 @@ import datetime as dt
 import hashlib
 import io
 import json
-import os
-import tempfile
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
@@ -20,6 +18,7 @@ from typing import Any
 import pandas as pd
 
 from ivengine import __version__
+from ivengine.atomic import write_atomic
 from ivengine.data.schema import BONDS_FILE, RATING_ACTIONS_FILE, RISKFREE_FILE, TRADES_FILE
 from ivengine.sim.config import SimConfig
 from ivengine.sim.generate import SimResult
@@ -131,18 +130,6 @@ def render_csv(df: pd.DataFrame, formats: dict[str, Formatter]) -> bytes:
     for row in zip(*columns, strict=True):
         buf.write(",".join(f(v) for f, v in zip(fmts, row, strict=True)) + "\n")
     return buf.getvalue().encode("utf-8")
-
-
-def write_atomic(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
 
 
 def write_market(
