@@ -29,6 +29,13 @@ RHO_DEFAULT = "RHO_DEFAULT"
 FALLBACK_MATRIX = "FALLBACK_MATRIX"
 """A carry-forward baseline had no observation for the bond and used the matrix instead."""
 
+GROUP_POOLED = "GROUP_POOLED"
+"""The bond's staleness group had too few calibration scores; the pooled set was used."""
+INSUFFICIENT_CALIBRATION = "INSUFFICIENT_CALIBRATION"
+"""Too few calibration scores for a finite quantile: interval bounds are NaN."""
+ALPHA_CLIPPED = "ALPHA_CLIPPED"
+"""The adaptive alpha hit its configured bound."""
+
 ALL_FLAGS: tuple[str, ...] = (
     NO_CURVE,
     CURVE_STALE,
@@ -42,6 +49,9 @@ ALL_FLAGS: tuple[str, ...] = (
     NO_MARKET_DATA,
     RHO_DEFAULT,
     FALLBACK_MATRIX,
+    GROUP_POOLED,
+    INSUFFICIENT_CALIBRATION,
+    ALPHA_CLIPPED,
 )
 
 

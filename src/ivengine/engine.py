@@ -38,7 +38,11 @@ from ivengine.data.market import DateLike, to_timestamp
 from ivengine.data.schema import RATING_SCALE
 from ivengine.models.estimator import DayFit, Estimator, business_day, day_key
 from ivengine.models.matrix import tenor_bucket
+from ivengine.models.residual import ResidualDynamics
 from ivengine.models.surface import OBSERVED
+from ivengine.uncertainty.calibration import Calibrator
+from ivengine.uncertainty.conformal import conformal_pvalue, staleness_group
+from ivengine.uncertainty.intervals import interval_block, level_tag
 
 FloatArray = NDArray[np.float64]
 IntArray = NDArray[np.int64]
@@ -97,8 +101,11 @@ def _price_block(
     spread: FloatArray,
     curve_eay: FloatArray,
     clean_override: FloatArray | None = None,
-) -> dict[str, FloatArray]:
-    """Yields, prices and risk from spreads (or from given clean prices where finite)."""
+) -> tuple[dict[str, FloatArray], FlowMatrix | None, FloatArray]:
+    """Yields, prices and risk from spreads (or from given clean prices where finite).
+
+    Also returns the flow matrix and coupon frequencies, reused for the interval prices.
+    """
     n = len(bonds)
     out = {
         k: np.full(n, np.nan)
@@ -113,9 +120,9 @@ def _price_block(
             "dv01",
         )
     }
-    if n == 0:
-        return out
     freq = np.array([est.fixed[b].freq for b in bonds], dtype=np.float64)
+    if n == 0:
+        return out, None, freq
     fm = FlowMatrix.from_flows([settled_flows(est.fixed[b], t) for b in bonds])
     eay = curve_eay + spread
     if clean_override is not None:
@@ -140,7 +147,7 @@ def _price_block(
         ("dv01", risk.dv01),
     ):
         out[k] = np.where(valid, v, np.nan)
-    return out
+    return out, fm, freq
 
 
 def _components(
@@ -151,9 +158,14 @@ def _components(
     lt: FloatArray,
     d: int,
     last_rows: IntArray,
-    rho: float,
+    dynamics: ResidualDynamics,
 ) -> dict[str, FloatArray]:
-    """Surface, issuer and residual components and their variances for the hier method."""
+    """Surface, issuer and residual components, their variances and the scale sigma_hat.
+
+    sigma_hat^2 = var_surface + var_issuer + var_residual(lag) + sigma2_eta: the predictive
+    variance of the spread at which the bond would next trade (an observable target), so the
+    trade-noise variance sigma2_eta is included.
+    """
     n = len(bonds)
     nan = np.full(n, np.nan)
     if fit.surface is None or fit.issuer is None:
@@ -169,6 +181,8 @@ def _components(
                 "var_noise",
                 "n_eff_issuer",
                 "bucket_weight",
+                "n_eff_last",
+                "sigma_hat",
             )
         }
     rated = ords > 0
@@ -180,19 +194,41 @@ def _components(
     traded = last_rows >= 0
     gap = np.where(traded, d - _gather(est.o_bd, last_rows), 0).astype(np.float64)
     e_last = np.where(traded, _gather(est.o_e_own, last_rows), 0.0)
-    e = e_last * rho**gap
-    var_r = np.where(traded, fit.sigma2_e * (1.0 - rho ** (2.0 * gap)), fit.sigma2_e)
+    sc = est.cfg.surface
+    n_eff = np.where(
+        traded,
+        np.clip(
+            np.sqrt(_gather(est.o_notional, last_rows) / max(fit.median_notional, 1e-300)),
+            sc.notional_weight_min,
+            sc.notional_weight_max,
+        ),
+        1.0,
+    )
+    e = np.where(traded, dynamics.predict(e_last, gap, n_eff), 0.0)
+    var_r = dynamics.variance(gap, n_eff, traded)
+    var_i = fit.issuer.variance(k)
+    var_noise = np.full(n, dynamics.sigma2_eta)
     return {
         "surface": surf,
         "issuer_effect": fit.issuer.u[k],
         "residual_effect": e,
         "var_surface": var_s,
-        "var_issuer": fit.issuer.variance(k),
+        "var_issuer": var_i,
         "var_residual": var_r,
-        "var_noise": np.full(n, fit.sigma2_noise),
+        "var_noise": var_noise,
         "n_eff_issuer": fit.issuer.weight[k],
         "bucket_weight": np.where(rated, fit.surface.rating_weight[o], 0.0),
+        "n_eff_last": np.where(traded, n_eff, np.nan),
+        "sigma_hat": np.sqrt(var_s + var_i + var_r + var_noise),
     }
+
+
+def _dynamics(est: Estimator, fit: DayFit | None) -> ResidualDynamics:
+    """Residual dynamics of a fit, or the configured defaults if there is none yet."""
+    if fit is not None and fit.dynamics is not None:
+        return fit.dynamics
+    rc = est.cfg.residual
+    return ResidualDynamics(rc.method, rc.rho_default, 0.0, 0.0, 0, True)
 
 
 def _base_flags(
@@ -270,10 +306,28 @@ def _method_spreads(
     return mat, price  # last_price: price where traded, matrix spread otherwise
 
 
+def _calibrator(est: Estimator, method: str) -> Calibrator:
+    """The calibrator for ``method`` on this estimator (scores from memoized hold-outs)."""
+    cal = est.calibrators.get(method)
+    if cal is None:
+
+        def obs_days() -> list[int]:
+            est._build()
+            return [int(k) for k in est.obs_days]
+
+        def scores_fn(key: int) -> tuple[NDArray[np.object_], FloatArray]:
+            h = _holdout_core(est, key, method)
+            return h["calib_group"].to_numpy(dtype=object), h["score"].to_numpy(dtype=np.float64)
+
+        cal = Calibrator(est.cfg.uncertainty, obs_days, scores_fn)
+        est.calibrators[method] = cal
+    return cal
+
+
 def value(
     asof: DateLike, market: MarketData, config: EngineConfig | None = None, method: str = "hier"
 ) -> Valuations:
-    """Value every bond alive at ``asof`` with ``method``."""
+    """Value every bond alive at ``asof`` with ``method``, with conformal intervals."""
     _check_method(method)
     cfg = config or EngineConfig()
     est = estimator_for(market, cfg)
@@ -290,14 +344,30 @@ def value(
     staleness = np.where(last_rows >= 0, d - _gather(est.o_bd, last_rows), np.nan).astype(
         np.float64
     )
-    comps = _components(est, fit, bonds, ords, lt, d, last_rows, fit.rho)
+    comps = _components(est, fit, bonds, ords, lt, d, last_rows, _dynamics(est, fit))
     flag_sets = _base_flags(est, fit, bonds, ords, staleness, lookup.flags)
     spread, price = _method_spreads(est, fit, method, bonds, ords, tau, comps, last_rows, flag_sets)
     if lookup.curve is None:
         curve_eay = np.full(len(bonds), np.nan)
     else:
         curve_eay = lookup.curve.eay(tau) if len(bonds) else np.zeros(0)
-    priced = _price_block(est, bonds, t, spread, curve_eay, price)
+    priced, fm, freq = _price_block(est, bonds, t, spread, curve_eay, price)
+    interval_cols: dict[str, object] = {}
+    calibration = None
+    if cfg.uncertainty.enabled:
+        calibration = _calibrator(est, method).calibration_at(key)
+        interval_cols, interval_flags = interval_block(
+            priced["spread"],
+            comps["sigma_hat"],
+            staleness,
+            curve_eay,
+            freq,
+            fm,
+            calibration,
+            cfg.uncertainty,
+        )
+        for f_set, extra in zip(flag_sets, interval_flags, strict=True):
+            f_set |= extra
     frame = pd.DataFrame(
         {
             "asof": t,
@@ -313,6 +383,7 @@ def value(
             **comps,
             "staleness_bd": staleness,
             "last_obs_date": [est.o_date[r] if r >= 0 else None for r in last_rows],
+            **interval_cols,
             "flags": [fl.join_flags(f) for f in flag_sets],
         }
     )
@@ -323,6 +394,9 @@ def value(
         "kappa": None if fit.issuer is None else fit.issuer.kappa,
         "sigma2_eps": None if fit.issuer is None else fit.issuer.sigma2_eps,
         "rho": fit.rho,
+        "sigma2_e": fit.sigma2_e,
+        "sigma2_eta": fit.sigma2_noise,
+        "residual_method": est.cfg.residual.method,
         "rho_pairs": fit.n_pairs,
         "window_observations": fit.n_window,
         "outliers_stage_b": [o for o in est.outliers if o.date <= t],
@@ -334,57 +408,56 @@ def value(
                 & (pd.Series([x <= t for x in est.observations.trades["date"]]))
             ).sum()
         ),
+        "calibration_n_pooled": None if calibration is None else calibration.n_pooled,
         "fit_cache": {"hits": est.history.hits, "misses": est.history.misses},
     }
     return Valuations(t, method, frame, diagnostics)
 
 
-def holdout(
-    asof: DateLike, market: MarketData, config: EngineConfig | None = None, method: str = "hier"
-) -> pd.DataFrame:
-    """Predict the spreads of bonds observed on ``asof`` without their own ``asof`` observations.
+HOLDOUT_COLUMNS = [
+    "asof",
+    "method",
+    "isin",
+    "issuer_id",
+    "fold",
+    "observed_spread",
+    "predicted_spread",
+    "error",
+    "staleness_bd",
+    "notional",
+    "n_trades",
+    "rating",
+    "flags",
+    "surface",
+    "issuer_effect",
+    "residual_effect",
+    "var_surface",
+    "var_issuer",
+    "var_residual",
+    "var_noise",
+    "sigma_hat",
+    "score",
+    "calib_group",
+]
 
-    The bonds observed on ``asof`` are split into ``holdout_folds`` folds (sorted isin order);
-    for each fold the day's surface, issuer effects and matrix are refitted without that fold's
-    ``asof`` observations. Earlier days come from the FitHistory cache. The bond residual is the
-    one from its previous observation, decayed with rho estimated before ``asof``.
-    """
-    _check_method(method)
-    cfg = config or EngineConfig()
-    est = estimator_for(market, cfg)
-    t = to_timestamp(asof).date()
+
+def _holdout_core(est: Estimator, key: int, method: str) -> pd.DataFrame:
+    """Hold-out predictions for observation day ``key`` (memoized, no intervals)."""
+    cached = est.holdout_cache.get((method, key))
+    if cached is not None:
+        return cached
+    cfg = est.cfg
+    t = dt.date.fromordinal(key)
     d = business_day(t)
-    key = day_key(t)
     est.fit_at(key)
     rows = est._rows_on(key)
     rows = rows[est.o_clean[rows]]
-    columns = [
-        "asof",
-        "method",
-        "isin",
-        "issuer_id",
-        "fold",
-        "observed_spread",
-        "predicted_spread",
-        "error",
-        "staleness_bd",
-        "notional",
-        "n_trades",
-        "rating",
-        "flags",
-        "surface",
-        "issuer_effect",
-        "residual_effect",
-        "var_surface",
-        "var_issuer",
-        "var_residual",
-        "var_noise",
-    ]
     if rows.size == 0:
-        return pd.DataFrame(columns=columns)
+        out = pd.DataFrame(columns=HOLDOUT_COLUMNS)
+        est.holdout_cache[(method, key)] = out
+        return out
     lookup = est.curves.lookup(t)
-    prev_fit = est.latest_fit_before(key)
-    rho = prev_fit.rho if prev_fit is not None else cfg.residual.rho_default
+    dynamics = _dynamics(est, est.latest_fit_before(key))
     order = np.argsort([est.isins[est.o_bond[r]] for r in rows], kind="stable")
     folds = np.empty(rows.size, dtype=np.int64)
     folds[order] = np.arange(rows.size) % cfg.holdout_folds
@@ -401,14 +474,15 @@ def holdout(
         staleness = np.where(prev_rows >= 0, d - _gather(est.o_bd, prev_rows), np.nan).astype(
             np.float64
         )
-        comps = _components(est, fit, bonds, ords, est.o_lt[sel], d, prev_rows, rho)
+        comps = _components(est, fit, bonds, ords, est.o_lt[sel], d, prev_rows, dynamics)
         flag_sets = _base_flags(est, fit, bonds, ords, staleness, lookup.flags)
         spread, price = _method_spreads(
             est, fit, method, bonds, ords, tau, comps, prev_rows, flag_sets
         )
         if method == "last_price" and price is not None and lookup.curve is not None:
-            priced = _price_block(est, bonds, t, spread, lookup.curve.eay(tau), price)
+            priced, _, _ = _price_block(est, bonds, t, spread, lookup.curve.eay(tau), price)
             spread = priced["spread"]
+        error = spread - est.o_spread[sel]
         frames.append(
             pd.DataFrame(
                 {
@@ -419,7 +493,7 @@ def holdout(
                     "fold": f,
                     "observed_spread": est.o_spread[sel],
                     "predicted_spread": spread,
-                    "error": spread - est.o_spread[sel],
+                    "error": error,
                     "staleness_bd": staleness,
                     "notional": est.o_notional[sel],
                     "n_trades": est.o_ntrades[sel],
@@ -435,13 +509,127 @@ def holdout(
                             "var_issuer",
                             "var_residual",
                             "var_noise",
+                            "sigma_hat",
                         )
                     },
+                    "score": np.abs(error) / comps["sigma_hat"],
+                    "calib_group": staleness_group(staleness, cfg.uncertainty.staleness_edges),
                 }
             )
         )
-    return (
-        pd.concat(frames, ignore_index=True)[columns]
+    out = (
+        pd.concat(frames, ignore_index=True)[HOLDOUT_COLUMNS]
         .sort_values("isin", kind="stable")
         .reset_index(drop=True)
+    )
+    est.holdout_cache[(method, key)] = out
+    return out
+
+
+def holdout(
+    asof: DateLike, market: MarketData, config: EngineConfig | None = None, method: str = "hier"
+) -> pd.DataFrame:
+    """Predict the spreads of bonds observed on ``asof`` without their own ``asof`` observations.
+
+    The bonds observed on ``asof`` are split into ``holdout_folds`` folds (sorted isin order);
+    for each fold the day's surface, issuer effects and matrix are refitted without that fold's
+    ``asof`` observations. Earlier days come from the FitHistory cache. The bond residual is the
+    one from its previous observation, predicted with the residual dynamics estimated before
+    ``asof``. Each row carries sigma_hat, its normalized score |error| / sigma_hat and, when the
+    uncertainty layer is enabled, spread intervals calibrated on days strictly before ``asof``.
+    """
+    _check_method(method)
+    cfg = config or EngineConfig()
+    est = estimator_for(market, cfg)
+    t = to_timestamp(asof).date()
+    key = day_key(t)
+    out = _holdout_core(est, key, method).copy()
+    if out.empty or not cfg.uncertainty.enabled:
+        return out
+    cal = _calibrator(est, method).calibration_at(key)
+    q = np.array([cal.groups[str(g)].quantiles for g in out["calib_group"]])
+    pred = out["predicted_spread"].to_numpy(dtype=np.float64)
+    sig = out["sigma_hat"].to_numpy(dtype=np.float64)
+    for j, level in enumerate(cal.levels):
+        tag = level_tag(level)
+        width = q[:, j] * sig
+        ok = np.isfinite(width) & np.isfinite(pred)
+        out[f"spread_lo_{tag}"] = np.where(ok, pred - width, np.nan)
+        out[f"spread_hi_{tag}"] = np.where(ok, pred + width, np.nan)
+        out[f"alpha_eff_{tag}"] = [cal.groups[str(g)].alphas[j] for g in out["calib_group"]]
+    out["calib_source"] = [cal.groups[str(g)].source[0] for g in out["calib_group"]]
+    out["calib_n"] = [cal.groups[str(g)].n for g in out["calib_group"]]
+    return out
+
+
+@dataclass(frozen=True)
+class QuoteCheck:
+    """Conformal plausibility of a quoted clean price against the engine's valuation."""
+
+    isin: str
+    asof: dt.date
+    clean_price: float
+    quote_spread: float
+    model_spread: float
+    sigma_hat: float
+    score: float
+    p_value: float
+    calib_group: str
+    calib_n: int
+    verdict: str
+    """"consistent" when p_value > check_alpha, "suspicious" otherwise, "unavailable" when the
+    quote or the model cannot be evaluated."""
+
+
+def check_quote(
+    isin: str,
+    clean_price: float,
+    asof: DateLike,
+    market: MarketData,
+    config: EngineConfig | None = None,
+    method: str = "hier",
+) -> QuoteCheck:
+    """Pre-trade sanity check: conformal p-value of a quoted clean price.
+
+    p = (1 + #{calibration scores >= score of the quote}) / (n + 1) in the bond's calibration set
+    (its staleness group, or the pooled set when the group is too small). Under exchangeability of
+    the quote's score with the calibration scores, P(p <= a) <= a for every a.
+    """
+    cfg = config or EngineConfig()
+    v = value(asof, market, cfg, method)
+    rows = v.frame[v.frame["isin"] == isin]
+    if rows.empty:
+        raise KeyError(f"{isin!r} is not alive or not known as of {v.asof}")
+    row = rows.iloc[0]
+    est = estimator_for(market, cfg)
+    t = v.asof
+    b = est.bond_index[isin]
+    fm = FlowMatrix.from_flows([settled_flows(est.fixed[b], t)])
+    res = batch_yield(fm, np.array([float(clean_price)]), clean=True)
+    f = est.fixed[b].freq
+    quote_spread = float("nan")
+    if res.status[0] == STATUS_OK:
+        eay = float(np.expm1(f * np.log1p(res.yields[0] / f)))
+        quote_spread = eay - float(row["curve_eay"])
+    s_hat, sig = float(row["spread"]), float(row["sigma_hat"])
+    cal = _calibrator(est, method).calibration_at(day_key(t))
+    gc = cal.groups[str(row["calib_group"])]
+    score = abs(quote_spread - s_hat) / sig if np.isfinite(sig) and sig > 0 else float("nan")
+    if not np.isfinite(score) or len(gc.scores) == 0:
+        p, verdict = float("nan"), "unavailable"
+    else:
+        p = conformal_pvalue(gc.scores, score)
+        verdict = "consistent" if p > cfg.uncertainty.check_alpha else "suspicious"
+    return QuoteCheck(
+        isin,
+        t,
+        float(clean_price),
+        quote_spread,
+        s_hat,
+        sig,
+        score,
+        p,
+        gc.group,
+        len(gc.scores),
+        verdict,
     )
