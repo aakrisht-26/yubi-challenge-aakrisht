@@ -63,13 +63,13 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  slow-tests:
-    name: slow-tests (backtest, bench, demo, long properties)
+  slow-tests-a:
+    name: slow-tests-a (backtest, bench, performance)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       HYPOTHESIS_PROFILE: ci
-      COVERAGE_FILE: cov/slow.coverage
+      COVERAGE_FILE: cov/slow-a.coverage
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
@@ -80,12 +80,39 @@ jobs:
       - name: pytest (slow)
         run: |
           mkdir -p cov
-          uv run pytest -q -m slow --cov=ivengine --cov-report=term-missing --durations=10
+          uv run pytest -q -m slow tests/unit/test_backtest.py tests/unit/test_bench.py tests/unit/test_engine_performance.py --cov=ivengine --cov-report=term-missing --durations=10
       - name: Upload coverage data
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-slow
-          path: cov/slow.coverage
+          name: coverage-slow-a
+          path: cov/slow-a.coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  slow-tests-b:
+    name: slow-tests-b (demo, long properties)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HYPOTHESIS_PROFILE: ci
+      COVERAGE_FILE: cov/slow-b.coverage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Sync environment
+        run: uv sync --frozen
+      - name: pytest (slow)
+        run: |
+          mkdir -p cov
+          uv run pytest -q -m slow --ignore=tests/unit/test_backtest.py --ignore=tests/unit/test_bench.py --ignore=tests/unit/test_engine_performance.py --cov=ivengine --cov-report=term-missing --durations=10
+      - name: Upload coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-slow-b
+          path: cov/slow-b.coverage
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
@@ -94,7 +121,7 @@ jobs:
     name: coverage (combined, fail under 95%)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    needs: [tests, slow-tests]
+    needs: [tests, slow-tests-a, slow-tests-b]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
@@ -111,7 +138,7 @@ jobs:
       - name: Combine and check
         run: |
           ls -la cov
-          uv run coverage combine --keep cov/fast.coverage cov/slow.coverage
+          uv run coverage combine --keep cov/fast.coverage cov/slow-a.coverage cov/slow-b.coverage
           uv run coverage report --fail-under=95 | tee coverage.txt
           total=$(awk '/^TOTAL/ {print $NF}' coverage.txt)
           {
@@ -119,7 +146,7 @@ jobs:
             echo ""
             echo "| metric | value |"
             echo "| --- | --- |"
-            echo "| combined line coverage (fast + slow jobs) | ${total} |"
+            echo "| combined line coverage (all three test jobs) | ${total} |"
             echo "| minimum | 95% |"
           } >> "$GITHUB_STEP_SUMMARY"
 
