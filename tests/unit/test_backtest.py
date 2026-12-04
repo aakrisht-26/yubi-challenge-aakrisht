@@ -19,6 +19,8 @@ from ivengine.backtest import metrics as mx
 from ivengine.backtest.runner import TABLE_FILES
 from ivengine.backtest.walkforward import rating_bucket
 
+pytestmark = pytest.mark.slow  # integration: runs in the slow-tests CI job
+
 SMALL = BacktestConfig(
     issuers=15,
     horizon_days=80,
@@ -48,7 +50,7 @@ def test_plan_has_no_duplicates_and_variants_run_hier_only() -> None:
     assert keys == ["baseline/seed11/full", "baseline/seed12/full", "baseline/seed11/no_vol_filter"]
     assert tasks[-1].methods == ("hier",)
     full = plan_tasks(BacktestConfig())
-    assert len({t.key for t in full}) == len(full) == 22
+    assert len({t.key for t in full}) == len(full) == 25
 
 
 def test_smoke_backtest_on_a_small_market_runs_under_20_seconds() -> None:

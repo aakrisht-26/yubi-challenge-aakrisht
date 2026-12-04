@@ -18,8 +18,11 @@ import pandas as pd
 from ivengine import flags as fl
 from ivengine.backtest.stats import (
     block_bootstrap_mae_diff,
+    block_bootstrap_ratio,
+    block_indices,
     christoffersen_cc,
     christoffersen_independence,
+    day_clustered_coverage_test,
     diebold_mariano,
     kupiec_pof,
     winkler_score,
@@ -78,14 +81,60 @@ def _hits(y: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np
     return ok, ok & (y >= lo) & (y <= hi)
 
 
-def holdout_coverage(h: pd.DataFrame, levels: tuple[float, ...]) -> pd.DataFrame:
-    """Coverage of the observed trade spread with Wilson 95% intervals, width and Winkler score."""
+def width_stats(widths: np.ndarray) -> tuple[float, float]:
+    """(mean, median) of the finite widths; the one place every width summary comes from."""
+    w = np.asarray(widths, dtype=np.float64)
+    w = w[np.isfinite(w)]
+    if len(w) == 0:
+        return (np.nan, np.nan)
+    return (float(w.mean()), float(np.median(w)))
+
+
+class DayIndex:
+    """Day codes of one method's rows and a fixed set of block-bootstrap day draws.
+
+    Every coverage figure of the method is resampled with the same draws, so the intervals are
+    comparable across groups and levels.
+    """
+
+    def __init__(self, asof: pd.Series, rng: np.random.Generator, reps: int) -> None:
+        codes, uniques = pd.factorize(asof, sort=True)
+        self.codes = codes.astype(np.int64)
+        self.t = len(uniques)
+        self.idx = block_indices(self.t, reps, rng) if self.t else np.zeros((0, 0), np.int64)
+
+    def per_day(self, mask: np.ndarray, codes: np.ndarray) -> np.ndarray:
+        out: np.ndarray = np.bincount(codes[mask], minlength=self.t).astype(np.float64)
+        return out
+
+    def coverage_stats(
+        self, ok: np.ndarray, cov: np.ndarray, codes: np.ndarray, nominal: float
+    ) -> dict[str, float]:
+        """Day-block bootstrap interval and day-clustered test for sum(cov) / sum(ok)."""
+        if self.t == 0 or not ok.any():
+            return {"boot_lo": np.nan, "boot_hi": np.nan, "dk_stat": np.nan, "dk_p": np.nan}
+        k = self.per_day(cov, codes)
+        n = self.per_day(ok, codes)
+        lo, hi = block_bootstrap_ratio(k, n, self.idx)
+        test = day_clustered_coverage_test(k, n, nominal)
+        return {"boot_lo": lo, "boot_hi": hi, "dk_stat": test.statistic, "dk_p": test.p_value}
+
+
+def holdout_coverage(
+    h: pd.DataFrame, levels: tuple[float, ...], rng: np.random.Generator, reps: int
+) -> pd.DataFrame:
+    """Coverage of the observed trade spread: Wilson 95% interval (independent observations),
+    day-block bootstrap 95% interval and day-clustered test (correlated same-day misses), width
+    mean and median, and Winkler score (mean)."""
     rows: list[dict[str, Any]] = []
     if h.empty:
         return pd.DataFrame(rows)
     for method, dm in _by_method(h):
+        days = DayIndex(dm["asof"], rng, reps)
+        dm = dm.assign(_day=days.codes)
         for dim, group, sub in _groups(dm):
             y = sub["observed_spread"].to_numpy(dtype=np.float64)
+            codes = sub["_day"].to_numpy(dtype=np.int64)
             for lv in levels:
                 tag = level_tag(lv)
                 lo = sub[f"spread_lo_{tag}"].to_numpy(dtype=np.float64)
@@ -93,7 +142,7 @@ def holdout_coverage(h: pd.DataFrame, levels: tuple[float, ...]) -> pd.DataFrame
                 ok, cov = _hits(y, lo, hi)
                 n, k = int(ok.sum()), int(cov.sum())
                 wl, wh = wilson_interval(k, n)
-                width = (hi - lo)[ok] * BP
+                w_mean, w_median = width_stats((hi - lo)[ok] * BP)
                 wink = winkler_score(lo[ok], hi[ok], y[ok], 1.0 - lv) * BP
                 rows.append(
                     {
@@ -103,32 +152,43 @@ def holdout_coverage(h: pd.DataFrame, levels: tuple[float, ...]) -> pd.DataFrame
                         "level": lv,
                         "n": n,
                         "n_no_interval": len(sub) - n,
+                        "days": len(np.unique(codes[ok])),
                         "hits": k,
                         "coverage": k / n if n else np.nan,
                         "wilson_lo": wl,
                         "wilson_hi": wh,
-                        "width_mean_bp": float(width.mean()) if n else np.nan,
-                        "width_median_bp": float(np.median(width)) if n else np.nan,
-                        "winkler_bp": float(wink.mean()) if n else np.nan,
+                        **days.coverage_stats(ok, cov, codes, lv),
+                        "width_spread_bp_mean": w_mean,
+                        "width_spread_bp_median": w_median,
+                        "winkler_bp_mean": float(wink.mean()) if n else np.nan,
                     }
                 )
     return pd.DataFrame(rows)
 
 
 def fair_coverage(
-    v: pd.DataFrame, levels: tuple[float, ...], report_levels: tuple[float, ...]
+    v: pd.DataFrame,
+    levels: tuple[float, ...],
+    report_levels: tuple[float, ...],
+    rng: np.random.Generator,
+    reps: int,
 ) -> pd.DataFrame:
-    """Coverage of the true fair spread for every live bond-day, and widths at report levels."""
+    """Coverage of the true fair spread for every live bond-day (Wilson, day-block bootstrap,
+    day-clustered test), and width mean and median at report levels."""
     rows: list[dict[str, Any]] = []
     if v.empty:
         return pd.DataFrame(rows)
     for method, dm in _by_method(v):
+        days = DayIndex(dm["asof"], rng, reps)
+        dm = dm.assign(_day=days.codes)
         for dim, group, sub in _groups(dm):
+            codes = sub["_day"].to_numpy(dtype=np.int64)
             for lv in levels:
                 tag = level_tag(lv)
                 c = sub[f"fair_cov_{tag}"].to_numpy(dtype=np.float64)
                 ok = np.isfinite(c)
-                n, k = int(ok.sum()), int(c[ok].sum())
+                cov = ok & (np.nan_to_num(c) > 0.5)
+                n, k = int(ok.sum()), int(cov.sum())
                 wl, wh = wilson_interval(k, n)
                 row: dict[str, object] = {
                     "method": method,
@@ -136,10 +196,12 @@ def fair_coverage(
                     "group": group,
                     "level": lv,
                     "n": n,
+                    "days": len(np.unique(codes[ok])),
                     "hits": k,
                     "coverage": k / n if n else np.nan,
                     "wilson_lo": wl,
                     "wilson_hi": wh,
+                    **days.coverage_stats(ok, cov, codes, lv),
                 }
                 if lv in report_levels:
                     for kind, col in (
@@ -147,10 +209,9 @@ def fair_coverage(
                         ("yield_bp", f"width_yield_bp_{tag}"),
                         ("price", f"width_price_{tag}"),
                     ):
-                        w = sub[col].to_numpy(dtype=np.float64)
-                        w = w[np.isfinite(w)]
-                        row[f"width_{kind}_mean"] = float(w.mean()) if len(w) else np.nan
-                        row[f"width_{kind}_median"] = float(np.median(w)) if len(w) else np.nan
+                        mean, median = width_stats(sub[col].to_numpy(dtype=np.float64))
+                        row[f"width_{kind}_mean"] = mean
+                        row[f"width_{kind}_median"] = median
                 rows.append(row)
     return pd.DataFrame(rows)
 
@@ -160,7 +221,7 @@ def calibration_curve(hc: pd.DataFrame, fc: pd.DataFrame) -> pd.DataFrame:
     if hc.empty:
         return pd.DataFrame()
     a = hc[hc["dimension"] == "all"][
-        ["method", "level", "n", "hits", "coverage", "wilson_lo", "wilson_hi"]
+        ["method", "level", "n", "hits", "coverage", "wilson_lo", "wilson_hi", "boot_lo", "boot_hi"]
     ].rename(
         columns={
             "n": "holdout_n",
@@ -168,6 +229,8 @@ def calibration_curve(hc: pd.DataFrame, fc: pd.DataFrame) -> pd.DataFrame:
             "coverage": "holdout_coverage",
             "wilson_lo": "holdout_wilson_lo",
             "wilson_hi": "holdout_wilson_hi",
+            "boot_lo": "holdout_boot_lo",
+            "boot_hi": "holdout_boot_hi",
         }
     )
     if fc.empty:
@@ -179,7 +242,8 @@ def calibration_curve(hc: pd.DataFrame, fc: pd.DataFrame) -> pd.DataFrame:
 
 
 def interval_tests(h: pd.DataFrame, levels: tuple[float, ...]) -> pd.DataFrame:
-    """Kupiec POF, Christoffersen independence and conditional coverage per method and level.
+    """Kupiec POF, Christoffersen independence and conditional coverage per method and level,
+    and the day-clustered coverage test (Kupiec-style, cluster-robust by day).
 
     The miss sequence is time-ordered (date, then isin) over hold-outs with a finite interval.
     """
@@ -189,6 +253,7 @@ def interval_tests(h: pd.DataFrame, levels: tuple[float, ...]) -> pd.DataFrame:
     for method, dm in _by_method(h):
         s = dm.sort_values(["asof", "isin"], kind="stable")
         y = s["observed_spread"].to_numpy(dtype=np.float64)
+        codes, uniques = pd.factorize(s["asof"], sort=True)
         for lv in levels:
             tag = level_tag(lv)
             lo = s[f"spread_lo_{tag}"].to_numpy(dtype=np.float64)
@@ -199,6 +264,12 @@ def interval_tests(h: pd.DataFrame, levels: tuple[float, ...]) -> pd.DataFrame:
             pof = kupiec_pof(int(miss.sum()), len(miss), alpha)
             ind = christoffersen_independence(miss)
             cc = christoffersen_cc(miss, alpha)
+            t = len(uniques)
+            dk = day_clustered_coverage_test(
+                np.bincount(codes[cov], minlength=t).astype(np.float64),
+                np.bincount(codes[ok], minlength=t).astype(np.float64),
+                lv,
+            )
             rows.append(
                 {
                     "method": method,
@@ -213,6 +284,8 @@ def interval_tests(h: pd.DataFrame, levels: tuple[float, ...]) -> pd.DataFrame:
                     "christoffersen_ind_p": ind.p_value,
                     "christoffersen_cc_lr": cc.statistic,
                     "christoffersen_cc_p": cc.p_value,
+                    "dk_stat": dk.statistic,
+                    "dk_p": dk.p_value,
                 }
             )
     return pd.DataFrame(rows)

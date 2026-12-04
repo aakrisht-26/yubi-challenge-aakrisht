@@ -22,9 +22,14 @@ All functions are pure and deterministic (the bootstrap takes an explicit Genera
   g_k = (1/T) sum_(t>k) (d_t - dbar)(d_(t-k) - dbar). Default L = floor(4 (T / 100)^(2/9)).
   Two-sided p-value from the standard normal.
 
-- Circular moving-block bootstrap over days for the difference of pooled MAEs: blocks of
-  consecutive days of length b = ceil(T^(1/3)) are drawn with replacement until T days are
-  collected; the statistic is sum(abs_err_A - abs_err_B) / count over the drawn days.
+- Circular moving-block bootstrap over days: blocks of consecutive days of length
+  b = ceil(T^(1/3)) are drawn with replacement until T days are collected. Used for the
+  difference of pooled MAEs and for every pooled coverage (sum of hits / sum of counts).
+
+- Day-clustered coverage test: d_t = k_t - c n_t per day (k_t hits, n_t observations, c the
+  nominal coverage), tested for mean 0 with the Newey-West variance of the Diebold-Mariano form.
+  Days are the clusters, so correlated misses on a common-shock day widen the variance instead of
+  being counted as independent evidence.
 
 - Winkler (1972) interval score for a central (1 - alpha) interval [l, u] and outcome y:
 
@@ -147,6 +152,35 @@ def diebold_mariano(d: FloatArray, lags: int | None = None) -> DMResult:
     return DMResult(mean, stat, float(2.0 * norm.sf(abs(stat))), lag, t)
 
 
+def block_indices(
+    t: int, reps: int, rng: np.random.Generator, block: int | None = None
+) -> NDArray[np.int64]:
+    """(reps, t) day indices of a circular moving-block bootstrap, block length ceil(t^(1/3))."""
+    b = max(1, math.ceil(t ** (1.0 / 3.0))) if block is None else block
+    n_blocks = math.ceil(t / b)
+    starts = rng.integers(0, t, size=(reps, n_blocks))
+    idx = (starts[:, :, None] + np.arange(b)[None, None, :]) % t
+    out: NDArray[np.int64] = idx.reshape(reps, -1)[:, :t].astype(np.int64)
+    return out
+
+
+def block_bootstrap_ratio(
+    numerator: FloatArray, denominator: FloatArray, idx: NDArray[np.int64], confidence: float = 0.95
+) -> tuple[float, float]:
+    """Percentile interval of sum(numerator) / sum(denominator) over resampled days."""
+    num = np.asarray(numerator, dtype=np.float64)
+    den = np.asarray(denominator, dtype=np.float64)
+    if len(den) == 0 or den.sum() <= 0:
+        return (math.nan, math.nan)
+    d = den[idx].sum(axis=1)
+    stats = num[idx].sum(axis=1)[d > 0] / d[d > 0]
+    if len(stats) == 0:
+        return (math.nan, math.nan)
+    a = (1.0 - confidence) / 2.0
+    lo, hi = np.quantile(stats, [a, 1.0 - a])
+    return (float(lo), float(hi))
+
+
 def block_bootstrap_mae_diff(
     sum_abs_a: FloatArray,
     sum_abs_b: FloatArray,
@@ -168,16 +202,25 @@ def block_bootstrap_mae_diff(
     if t == 0 or n.sum() == 0:
         return (math.nan, math.nan, math.nan)
     point = float((sa.sum() - sb.sum()) / n.sum())
-    b = max(1, math.ceil(t ** (1.0 / 3.0))) if block is None else block
-    n_blocks = math.ceil(t / b)
-    starts = rng.integers(0, t, size=(reps, n_blocks))
-    idx = (starts[:, :, None] + np.arange(b)[None, None, :]) % t
-    idx = idx.reshape(reps, -1)[:, :t]
-    diff = sa - sb
-    stats = diff[idx].sum(axis=1) / np.maximum(n[idx].sum(axis=1), 1e-300)
-    a = (1.0 - confidence) / 2.0
-    lo, hi = np.quantile(stats, [a, 1.0 - a])
-    return (point, float(lo), float(hi))
+    lo, hi = block_bootstrap_ratio(sa - sb, n, block_indices(t, reps, rng, block), confidence)
+    return (point, lo, hi)
+
+
+def day_clustered_coverage_test(
+    hits: FloatArray, counts: FloatArray, nominal: float, lags: int | None = None
+) -> DMResult:
+    """Day-level coverage test with a cluster-robust variance.
+
+    Per day t with n_t > 0 observations and k_t hits, d_t = k_t - nominal n_t. Under the null
+    E[d_t] = 0. Every observation of a day is one cluster, so any correlation of misses within a
+    day (a common shock) is in Var(d_t); the Newey-West sum over days also allows serial
+    correlation (Driscoll-Kraay). The statistic is the Diebold-Mariano form on d_t, two-sided
+    normal p-value.
+    """
+    k = np.asarray(hits, dtype=np.float64)
+    n = np.asarray(counts, dtype=np.float64)
+    keep = n > 0
+    return diebold_mariano(k[keep] - nominal * n[keep], lags)
 
 
 def winkler_score(lo: FloatArray, hi: FloatArray, y: FloatArray, alpha: float) -> FloatArray:

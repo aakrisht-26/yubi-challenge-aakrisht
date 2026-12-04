@@ -45,6 +45,7 @@ SCENARIOS: tuple[str, ...] = (
 SEEDS: tuple[int, ...] = (20261206, 20261207, 20261208, 20261209, 20261210)
 ABLATIONS: tuple[str, ...] = (
     "full",
+    "no_level_index",
     "no_issuer",
     "no_residual",
     "no_vol_filter",
@@ -58,6 +59,8 @@ def _variant(name: str, cfg: EngineConfig) -> EngineConfig:
     r = dataclasses.replace
     if name == "full":
         return cfg
+    if name == "no_level_index":
+        return r(cfg, level_index=r(cfg.level_index, enabled=False))
     if name == "no_issuer":
         return r(cfg, issuer=r(cfg.issuer, enabled=False))
     if name == "no_residual":
@@ -85,7 +88,8 @@ class BacktestConfig:
     ablations: tuple[str, ...] = ABLATIONS
     """Variants run on the first robustness scenario with the first seed (hier only)."""
     filter_comparison: tuple[str, ...] = ("rate_shock", "credit_stress")
-    """Scenarios also run without the volatility filter (hier only), for the rolling series."""
+    """Scenarios also run without the volatility filter and without the level index (hier
+    only), for the rolling series."""
     rolling_days: int = 10
     event_window: tuple[int, int] = (-10, 40)
     bootstrap_reps: int = 2000
@@ -147,6 +151,7 @@ def plan_tasks(cfg: BacktestConfig) -> list[Task]:
     for sc in cfg.filter_comparison:
         if sc in cfg.scenarios:
             add(sc, seed0, "no_vol_filter", (MODEL,))
+            add(sc, seed0, "no_level_index", (MODEL,))
     return out
 
 
@@ -172,16 +177,19 @@ def _headline(tables: dict[str, pd.DataFrame], model: str = MODEL) -> dict[str, 
         tag = level_tag(lv)
         r = hc[(hc["method"] == model) & (hc["dimension"] == "all") & (hc["level"] == lv)]
         out[f"cov{tag}"] = float(r["coverage"].iloc[0]) if len(r) else np.nan
+        for col in ("wilson_lo", "wilson_hi", "boot_lo", "boot_hi", "dk_p"):
+            out[f"cov{tag}_{col}"] = float(r[col].iloc[0]) if len(r) else np.nan
         if lv == 0.9 and len(r):
-            out["cov90_wilson_lo"] = float(r["wilson_lo"].iloc[0])
-            out["cov90_wilson_hi"] = float(r["wilson_hi"].iloc[0])
             out["cov90_n"] = int(r["n"].iloc[0])
-            out["width90_spread_bp"] = float(r["width_mean_bp"].iloc[0])
-            out["winkler90_bp"] = float(r["winkler_bp"].iloc[0])
+            out["holdout_width90_spread_bp_mean"] = float(r["width_spread_bp_mean"].iloc[0])
+            out["holdout_width90_spread_bp_median"] = float(r["width_spread_bp_median"].iloc[0])
+            out["winkler90_bp_mean"] = float(r["winkler_bp_mean"].iloc[0])
     r = fc[(fc["method"] == model) & (fc["dimension"] == "all") & (fc["level"] == 0.9)]
     out["fair_cov90"] = float(r["coverage"].iloc[0]) if len(r) else np.nan
-    out["width90_yield_bp"] = float(r["width_yield_bp_mean"].iloc[0]) if len(r) else np.nan
-    out["width90_price"] = float(r["width_price_mean"].iloc[0]) if len(r) else np.nan
+    for kind in ("spread_bp", "yield_bp", "price"):
+        for stat in ("mean", "median"):
+            col = f"width_{kind}_{stat}"
+            out[f"live_width90_{kind}_{stat}"] = float(r[col].iloc[0]) if len(r) else np.nan
     it = tables["interval_tests"]
     r = it[(it["method"] == model) & (it["level"] == 0.9)] if len(it) else it
     out["kupiec_p90"] = float(r["kupiec_p"].iloc[0]) if len(r) else np.nan
@@ -205,9 +213,12 @@ def run_task(task: Task, cfg: BacktestConfig) -> dict[str, Any]:
         wf = walk_forward(market, engine_cfg, task.methods, cfg.start_day, cfg.report_levels, fair)
         all_days = business_dates(market)
     h, v = wf.holdouts, wf.values
-    hc = mx.holdout_coverage(h, wf.levels)
-    fc = mx.fair_coverage(v, wf.levels, cfg.report_levels)
-    rng = np.random.default_rng(cfg.bootstrap_seed)
+    # Independent seeded streams for the three bootstraps (fixed order, so output is reproducible).
+    rng_cmp, rng_h, rng_f = (
+        np.random.default_rng(s) for s in np.random.SeedSequence(cfg.bootstrap_seed).spawn(3)
+    )
+    hc = mx.holdout_coverage(h, wf.levels, rng_h, cfg.bootstrap_reps)
+    fc = mx.fair_coverage(v, wf.levels, cfg.report_levels, rng_f, cfg.bootstrap_reps)
     baselines = tuple(m for m in task.methods if m != MODEL)
     series = mx.daily_series(h, v, cfg.report_levels, cfg.rolling_days)
     tables = {
@@ -221,7 +232,7 @@ def run_task(task: Task, cfg: BacktestConfig) -> dict[str, Any]:
         else fc,
         "calibration_curve": mx.calibration_curve(hc, fc),
         "interval_tests": mx.interval_tests(h, cfg.report_levels),
-        "comparisons": mx.comparisons(h, v, MODEL, baselines, rng, cfg.bootstrap_reps)
+        "comparisons": mx.comparisons(h, v, MODEL, baselines, rng_cmp, cfg.bootstrap_reps)
         if MODEL in task.methods
         else pd.DataFrame(),
         "series": series,
@@ -301,6 +312,7 @@ def summarize(results: list[dict[str, Any]], cfg: BacktestConfig) -> dict[str, p
         if r is None:
             continue
         nf = by_key.get((sc, seed0, "no_vol_filter"))
+        nl = by_key.get((sc, seed0, "no_level_index"))
         rows.append(
             {
                 "scenario": sc,
@@ -308,6 +320,11 @@ def summarize(results: list[dict[str, Any]], cfg: BacktestConfig) -> dict[str, p
                 **r["headline"],
                 "cov90_no_vol_filter": nf["headline"]["cov90"] if nf else np.nan,
                 "kupiec_p90_no_vol_filter": nf["headline"]["kupiec_p90"] if nf else np.nan,
+                "mae_holdout_bp_no_level_index": nl["headline"]["mae_holdout_bp"] if nl else np.nan,
+                "cov90_no_level_index": nl["headline"]["cov90"] if nl else np.nan,
+                "live_width90_yield_bp_mean_no_level_index": (
+                    nl["headline"]["live_width90_yield_bp_mean"] if nl else np.nan
+                ),
                 "flags_hier": _flag_summary(r),
             }
         )

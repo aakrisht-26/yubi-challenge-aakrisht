@@ -125,3 +125,45 @@ def test_block_bootstrap_constant_difference_and_determinism() -> None:
     b = block_bootstrap_mae_diff(noisy, sb, n, rng_b, reps=300)
     assert a == b
     assert a[1] <= a[0] <= a[2]
+
+
+def test_block_bootstrap_ratio_constant_ratio_and_indices_shape() -> None:
+    from ivengine.backtest.stats import block_bootstrap_ratio, block_indices
+
+    idx = block_indices(10, 200, np.random.default_rng(3))
+    assert idx.shape == (200, 10) and idx.min() >= 0 and idx.max() <= 9
+    n = np.array([10.0, 20.0, 5.0, 8.0, 12.0, 9.0, 11.0, 7.0, 6.0, 13.0])
+    lo, hi = block_bootstrap_ratio(0.9 * n, n, idx)
+    assert lo == pytest.approx(0.9) and hi == pytest.approx(0.9)
+
+
+def test_day_clustered_coverage_test_by_hand() -> None:
+    from ivengine.backtest.stats import day_clustered_coverage_test
+
+    # d = k - 0.9 n = (0, -1, +1, 0): mean 0, statistic 0.
+    r = day_clustered_coverage_test(
+        np.array([9.0, 8.0, 10.0, 9.0]), np.array([10.0, 10.0, 10.0, 10.0]), 0.9, lags=0
+    )
+    assert r.statistic == pytest.approx(0.0, abs=1e-12)
+    # Days without observations are dropped; the rest is the DM form on d_t.
+    k, n = np.array([10.0, 0.0, 7.0, 10.0, 6.0]), np.array([10.0, 0.0, 10.0, 10.0, 10.0])
+    d = np.array([1.0, -2.0, 1.0, -3.0])
+    expected = diebold_mariano(d, lags=1)
+    got = day_clustered_coverage_test(k, n, 0.9, lags=1)
+    assert got.statistic == pytest.approx(expected.statistic)
+    assert got.p_value == pytest.approx(expected.p_value)
+
+
+def test_clustered_interval_is_wider_than_wilson_when_misses_share_days() -> None:
+    """All bonds miss together on 10% of days: Wilson treats 4,000 misses-or-hits as independent,
+    the day bootstrap sees about 200 independent days."""
+    from ivengine.backtest.stats import block_bootstrap_ratio, block_indices
+
+    rng = np.random.default_rng(11)
+    days, per_day = 200, 20
+    bad = rng.random(days) < 0.1
+    k = np.where(bad, 0.0, per_day * 1.0)
+    n = np.full(days, per_day * 1.0)
+    w_lo, w_hi = wilson_interval(int(k.sum()), int(n.sum()))
+    b_lo, b_hi = block_bootstrap_ratio(k, n, block_indices(days, 2000, rng, block=1))
+    assert (b_hi - b_lo) > 3 * (w_hi - w_lo)
