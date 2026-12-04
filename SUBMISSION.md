@@ -33,7 +33,7 @@
 ## 4. System Architecture & Technical Approach
 
 - **Formulation:** yield = risk-free curve + spread (effective annual); spread = surface (rating, sector, seniority, tenor, rolled by a rating-band level index) + shrunk issuer effect + decayed bond residual. The interval is ŝ ± q·σ̂·m, q being the ⌈(n+1)(1-α)⌉-th calibration score, so 1-α ≤ P(cover) ≤ 1-α+1/(n+1) under exchangeability. Scores come from the bond's staleness group (falling back to a 250-day window, then a merged illiquid group), divided by a daily stress factor m; adaptive conformal inference corrects α online.
-- **Data structures and algorithms:** padded cash-flow arrays price 630,340 bonds/s; profiled Nelson-Siegel avoids nonlinear search; weighted ridge plus PAV keeps spreads monotone in rating; empirical Bayes shrinks thin issuers; daily fits are memoized. Bond math matches QuantLib 1.44 on 3,400 bonds.
+- **Data structures and algorithms:** padded cash-flow arrays price 1,126,061 bonds/s; profiled Nelson-Siegel avoids nonlinear search; weighted ridge plus PAV keeps spreads monotone in rating; empirical Bayes shrinks thin issuers; daily fits are memoized. Bond math matches QuantLib 1.44 on 3,400 bonds.
 
 ## 5. Invariants, Concurrency & Edge Conditions
 
@@ -53,17 +53,17 @@
 
 | latency | 390 bonds | 9259 bonds |
 | --- | --- | --- |
-| cold `value()` | 6.82 s | 48.54 s |
-| warm `value()` p50 / p99 | 22.8 / 24.0 ms | 481.9 / 955.6 ms |
-| `holdout()` per day | 51.2 ms | 503.0 ms |
+| cold `value()` | 3.66 s | 21.95 s |
+| warm `value()` p50 / p99 | 15.0 / 19.2 ms | 225.9 / 453.8 ms |
+| `holdout()` per day | 32.3 ms | 237.7 ms |
 
-  Batch yield solving: 84,524 bonds/s at 100k, 14x a scalar loop.
-- **Environment and data:** laptop on battery, 12th Gen Intel(R) Core(TM) i7-12650H, 16 threads, Python 3.12.13. Seed 20261206; 260 business days, 120 issuers, Poisson trading, noisy and fat-finger prints.
+  Batch yield solving: 157,597 bonds/s at 100k, 12x a scalar loop.
+- **Environment and data:** laptop on mains power, 12th Gen Intel(R) Core(TM) i7-12650H, 16 threads, Python 3.12.13. Seed 20261206; 260 business days, 120 issuers, Poisson trading, noisy and fat-finger prints.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 
 - **Trade-offs:** rating bands cost a little accuracy when every rating moves alike (kappa kept at 5); never-traded intervals are conservative, accepted.
-- **10x scale:** time grows as n^0.62 cold and n^0.96 warm. Bottlenecks: per-day refits and Python-level cash-flow construction. Remedy: incremental surface updates, cached flow matrices, issuers partitioned across workers.
+- **10x scale:** time grows as n^0.57 cold and n^0.86 warm. Bottlenecks: per-day refits and Python-level cash-flow construction. Remedy: incremental surface updates, cached flow matrices, issuers partitioned across workers.
 
 ## 8. AI Assistance Audit Log (Mandatory)
 

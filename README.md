@@ -26,7 +26,7 @@ never sees that ground truth.
 5. **value**: every live bond on the last date, then fan charts, one quote check and the report.
 
 Runtime on GitHub `ubuntu-24.04` runners, cold build included: `make run` took 52.9
-to 110.0 s and the demo itself 34.4 to 84.3 s over five CI runs
+to 112.0 s and the demo itself 34.2 to 84.6 s over seven CI runs
 of this code (limit in the PDF: 3 minutes). Outputs stay inside the container unless you export
 them:
 
@@ -162,20 +162,20 @@ Newey-West variance on daily MAE):
 | credit_stress | 7.57 | 18.39 | -10.82 [-17.75, -5.20] | 3e-04 | 33.62 | 3e-04 |
 | liquidity_drought | 8.70 | 10.22 | -1.52 [-2.31, -0.77] | 2e-05 | 15.53 | 2e-43 |
 
-Benchmarks (laptop on battery power, 12th Gen Intel(R) Core(TM) i7-12650H, 16 logical cores,
+Benchmarks (laptop on mains power, 12th Gen Intel(R) Core(TM) i7-12650H, 16 logical cores,
 15.7 GB RAM, Windows-11-10.0.26300-SP0, Python 3.12.13, NumPy 2.5.5, BLAS scipy-openblas 0.3.34.237.2; markets
 simulated over 120 business days):
 
 | measure | value |
 | --- | --- |
-| batch clean price, 100k bonds | 630,340 bonds/s |
-| batch yield solve, 100k bonds | 84,524 bonds/s |
-| batch vs scalar loop, 1k bonds (price / risk / yield) | 33x / 35x / 14x |
-| `value()` cold, 390 live bonds (p50) | 6.82 s |
-| `value()` warm, 390 / 1767 / 9259 live bonds (p50) | 22.8 / 89.7 / 481.9 ms |
-| `value()` warm p95 / p99, 9259 live bonds | 775.0 / 955.6 ms |
-| `holdout()` per day, 390 / 9259 live bonds (p50) | 51.2 / 503.0 ms |
-| scaling exponent b (time ~ bonds^b): cold / warm / hold-out | 0.62 / 0.96 / 0.72 |
+| batch clean price, 100k bonds | 1,126,061 bonds/s |
+| batch yield solve, 100k bonds | 157,597 bonds/s |
+| batch vs scalar loop, 1k bonds (price / risk / yield) | 33x / 41x / 12x |
+| `value()` cold, 390 live bonds (p50) | 3.66 s |
+| `value()` warm, 390 / 1767 / 9259 live bonds (p50) | 15.0 / 44.7 / 225.9 ms |
+| `value()` warm p95 / p99, 9259 live bonds | 369.6 / 453.8 ms |
+| `holdout()` per day, 390 / 9259 live bonds (p50) | 32.3 / 237.7 ms |
+| scaling exponent b (time ~ bonds^b): cold / warm / hold-out | 0.57 / 0.86 / 0.64 |
 
 ## Testing
 
