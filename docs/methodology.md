@@ -116,6 +116,49 @@ effects use `issuer.half_life_days` over `issuer.lookback_days`.
 **Surface variance:** var_surface(x) = x' C x, with C = sigma2 (X'WX + P)^-1 from step 1 and
 sigma2 = sum w r^2 / (sum w - p).
 
+### 6.1 Daily market level index (`models/level.py`, `level_index.enabled`, on by default)
+
+**Why.** The surface weights its 60-day window with a 20-day half-life, so without a level term a
+market-wide spread jump on one day reaches the surface over several days. Measured in Step 5: on
+the day of a 3x credit jump the hold-out MAE was 231 bp and the intervals missed for 4 days.
+
+**Index.** For observation day d, after the outlier filter, with P_j = S_prev(x_j) + u_prev(k_j)
+the previous observation day's final surface plus issuer effect for bond j:
+
+    r_j   = (s_j - P_j) / P_j                 relative residual, for P_j >= floor (10 bp)
+    m_d   = symmetric weighted median of r_j  (notional weights; midpoint of lower and upper)
+    n_eff = (sum w)^2 / sum w^2
+    g_d   = m_d n_eff / (n_eff + kappa)       kappa = 5
+    I_d   = I_(d-1) (1 + g_d),  I = 1 on the first observation day
+
+**Use.** Before the surface is fitted at t, every window observation is rolled to t's level:
+s_adj = s_obs I_t / I_(day of obs); observations dated t are used as they are. Issuer effects and
+bond residuals are still computed against the level-consistent surface of their own day. The
+matrix baseline uses unadjusted spreads (it stays a baseline).
+
+**Why proportional.** The common credit factor moves wider-spread ratings by more basis points
+(in the simulator its loading grows with the rating notch), so a relative move describes one
+common shock across ratings better than an additive one.
+
+**No lookahead.** I_t uses observations dated on or before t. In `holdout(t)` each fold
+recomputes day t's return without its own bonds, so a held-out bond never informs its own level
+(a test checks that changing a bond's day-t print leaves every prediction in its fold unchanged).
+
+**Guards** (they do not bind in a normally populated market):
+
+- Observations whose previous fitted spread P_j is below the floor are left out, because a
+  relative move against a non-positive fitted spread is undefined (this happens in thin buckets).
+- A day with fewer than 5 usable observations carries the index forward, as the stress factor
+  does. In a 15-issuer test market with 1 to 4 prints a day, the index drifted to 0.16 without
+  this rule; with it, the index stays within [0.93, 1.0].
+- g_d is not capped above (a 3x credit jump moves spreads by about +300%); it is only raised to
+  -0.9 so that I stays positive.
+
+**Measured** (docs/validation.md): baseline hold-out MAE 8.65 -> 6.77 bp; credit_stress 16.89 ->
+7.79 bp and its mean live 90% yield width 209 -> 48 bp; calm 6.91 -> 6.34 bp. On a 3x jump day
+the shrinkage n_eff / (n_eff + kappa), about 0.8, leaves part of the move for the next day:
+day-0 MAE 74 bp (231 bp without the index), days +1 to +5 about 25 bp.
+
 ## 7. Issuer effects (`models/shrinkage.py`)
 
 Residual of each observation against its own day's surface: r_i = spread_i - S_(day i)(x_i).
@@ -345,11 +388,14 @@ scores to the devolatilised scores, which is weaker when volatility clusters.
   scores that are too large, and the filtered version over-covers by about 1.5 to 4 points until
   they leave the 60-day window.
 - On a stationary stream filtered and unfiltered coverage agree within 0.01.
-- In the simulated credit stress the spread level jumps on one day. The surface lags the jump (its
-  observation weights have a 20-day half-life), so hold-outs miss for about 5 days. v on those
-  days is large, m rises to about 4 to 7, and m then decays with half-life ln 0.5 / ln 0.94 = 11
-  observation days. Coverage recovers within days, but intervals stay wide and coverage is close
-  to 100% for several weeks after the event. Backtest numbers are in docs/validation.md.
+- A one-day level jump is first a point-estimate problem, and the level index (6.1) absorbs most
+  of it on the day. What remains of the jump-day error raises v_d for a few days. m then decays
+  with half-life ln 0.5 / ln 0.94 = 11 observation days.
+  - baseline (1x jump): m peaks at 1.55 (3.8 without the level index); 90% coverage on days +1
+    to +10 is 0.73 to 0.98.
+  - credit_stress (3x jump): m peaks at 3.3 (7.7 without the index) and coverage stays near 100%
+    for several weeks, with a mean live 90% yield width of 48 bp (209 bp without the index).
+  - Backtest numbers are in docs/validation.md.
 
 ### 13.6 Nesting, mapping and grades
 
@@ -394,8 +440,8 @@ A quote at the model price has score 0 and p = 1.
   volatility filter: a credit stress 10 days before a calm evaluation window inflated the
   quantiles and gave 98% coverage at the 90% level. The filter (13.5) restores exchangeability
   when the change is a change of scale; over the full walk-forward horizon the 90% coverage is
-  at nominal (docs/validation.md), but around a one-day level jump intervals first under-cover
-  for a few days and then over-cover for several weeks.
+  at nominal (docs/validation.md). Around a one-day level jump the jump day itself is missed, and
+  after a very large jump the intervals over-cover for several weeks.
 - Independence of misses across bonds and days: misses cluster (Christoffersen's test rejects),
   because bonds share the surface and issuer effects and stress days affect everyone at once.
 - Calibration of the baselines beyond what their own scores support.
@@ -429,19 +475,37 @@ W = (u - l) + (2/alpha)(l - y)1[y < l] + (2/alpha)(y - u)1[y > u].
   observations), Newey-West variance with floor(4 (T/100)^(2/9)) lags, two-sided normal p-value.
 - Circular moving-block bootstrap over days (block length ceil(T^(1/3)), 2,000 draws, seeded) for
   the pooled MAE difference, 95% percentile interval.
+- **Day-clustered coverage uncertainty** for every coverage figure. Next to the Wilson interval,
+  which assumes independent observations, each figure gets two day-clustered measures:
+  - a day-block bootstrap 95% interval of the pooled coverage (the same draws for every group
+    and level of a method);
+  - a day-level Kupiec-style test: d_t = hits_t - c n_t per day, tested for mean 0 with a
+    Newey-West variance over days. Days are the clusters (Driscoll-Kraay), so same-day correlated
+    misses widen the variance instead of counting as independent evidence.
 
-**Scenarios** (simulator presets): baseline (rate shock on day 130, credit stress on day 190,
-rating actions); calm (no rate shock, no credit stress, no rating actions, same random streams);
-rate_shock and credit_stress (3x the shock); liquidity_drought (trading intensity x0.2);
-dirty_data (10x fat-finger and duplicate rates); downgrade_wave (5x downgrade intensity).
+**Scenarios** (simulator presets; every stress preset is calm plus exactly one effect, with the
+same random streams, so each isolates one stress):
+
+- baseline: the default events (rate shock on day 130, credit stress on day 190, rating actions);
+- calm: no rate shock, no credit stress, no rating actions;
+- rate_shock: calm plus one +150 bp curve shock;
+- credit_stress: calm plus one credit factor jump 3x the baseline jump;
+- liquidity_drought: calm plus trading intensity x0.2;
+- dirty_data: calm plus 10x fat-finger and duplicate rates;
+- downgrade_wave: calm plus 5x the downgrade intensity.
 
 **Robustness.** baseline and calm on 5 fixed seeds; mean and standard deviation of the headline
 metrics.
 
-**Ablations** (config switches, baseline, hier only): `issuer.enabled = False` (every issuer
+**Ablations** (config switches, baseline, hier only): `level_index.enabled = False`;
+`issuer.enabled = False` (every issuer
 effect and its variance set to 0, the residual absorbs the issuer component);
 `residual.enabled = False` (no bond residual in the point estimate, its variance taken as the
 unconditional sigma2_e); `uncertainty.vol_filter`, `uncertainty.mondrian`, `uncertainty.aci` off.
+
+**Width summaries.** Every width figure is labelled mean or median and comes from one function
+(`metrics.width_stats`). Hold-out widths are over traded bonds on their trade days; live widths
+are over every live bond-day, including stale and never-traded bonds, so live widths are larger.
 
 **Parallelism and determinism.** Scenarios, seeds and ablations are independent tasks; `--jobs N`
 runs them in N spawned processes and assembles results in task order. Every random draw comes from
