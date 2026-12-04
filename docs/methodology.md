@@ -4,6 +4,7 @@ This document states every formula the valuation engine implements, with the
 `EngineConfig` field that controls each choice. Spreads and yields are decimals; "bd" means
 business days (Mon-Fri). The engine contains no market levels: every curve value, effect and
 variance below is estimated from the input files.
+Module layering, data flow and caching are described in [architecture.md](architecture.md).
 
 ## 1. Point-in-time rules
 

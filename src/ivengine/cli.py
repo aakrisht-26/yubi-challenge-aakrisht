@@ -278,7 +278,8 @@ def _cmd_check_quote(args: argparse.Namespace) -> int:
 def _cmd_demo(args: argparse.Namespace) -> int:
     from ivengine.report.demo import DemoConfig, format_summary, run_demo
 
-    cfg = DemoConfig(full=args.full, jobs=max(0, args.jobs))
+    jobs = max(0, args.jobs)
+    cfg = DemoConfig.full_suite(jobs) if args.full else DemoConfig(jobs=jobs)
     start = time.perf_counter()
     mode = "full validation suite" if args.full else "default"
     print(f"ivengine demo ({mode}) -> {args.out}", flush=True)

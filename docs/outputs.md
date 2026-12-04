@@ -39,22 +39,27 @@ the 90% interval.
 
 ## Demo stages
 
-Default (`ivengine demo`, about a minute on a laptop):
+Default (`ivengine demo`, about 30 s on a laptop). It uses a shorter market than the validation
+suite: 180 business days instead of 260, the rate shock on day 100 and the credit stress on day
+130 (instead of 130 and 190), evaluated from day 60. Every stage runs:
 
 1. **simulate** the baseline market (seed 20261206) into `out/data`.
 2. **validate** it through the data contract.
-3. **backtest**: walk-forward over business days 70 to 259, hier against last_spread and matrix,
+3. **backtest**: walk-forward over business days 60 to 179, hier against last_spread and matrix,
    every Step 5 metric, tables in `out/backtest/`.
 4. **stress**: the credit_stress scenario (one 3x credit jump), hier with the level index and the
    volatility filter, tables in `out/backtest/credit_stress/`. It runs in a second process at the
    same time as stage 3.
-5. **value** every live bond on the last date, **fan charts**, one **check-quote** example (a
+5. **value** every live bond on the last date, **fan charts** and one **check-quote** example (a
    quote 1 point above the model price of the most stale traded bond with at least 3 years to
-   maturity) and the **report**.
+   maturity), computed in a third process at the same time as stage 3; then the output files
+   and the **report**. Stages that ran in parallel are marked "(parallel)" in the timings and
+   are left out of the sequential total.
 
-`ivengine demo --full` replaces stages 3 and 4 with the complete validation suite of
-docs/validation.md: 7 scenarios, 5 seeds, ablations, comparison runs (about 5 minutes with
-`--jobs 6`). Stage 5 is the same.
+`ivengine demo --full` simulates the standard 260-day market (rate shock on day 130, credit
+stress on day 190) and replaces stages 3 and 4 with the complete validation suite of
+docs/validation.md: 7 scenarios, 5 seeds, ablations, comparison runs, business days 70 to 259
+(about 5 minutes with `--jobs 6`). Stage 5 is the same.
 
 ## Files
 
