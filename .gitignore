@@ -11,6 +11,7 @@ venv/
 
 # Generated output
 out/
+e2e-out/
 data/generated/
 
 # Tool caches
@@ -20,6 +21,7 @@ data/generated/
 .ruff_cache/
 
 # Coverage
+cov/
 .coverage
 .coverage.*
 coverage.xml

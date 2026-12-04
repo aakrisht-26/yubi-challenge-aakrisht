@@ -3,7 +3,7 @@
 IMAGE ?= yubi-ive:local
 
 .DEFAULT_GOAL := help
-.PHONY: help run run-export test test-fast test-slow lint typecheck check
+.PHONY: help run run-export evaluate test test-fast test-slow lint typecheck check
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -16,6 +16,11 @@ run-export: ## Same as run, writing outputs to ./out on the host
 	mkdir -p out
 	docker build -t $(IMAGE) .
 	docker run --rm --user $$(id -u):$$(id -g) -v "$$(pwd)/out:/app/out" $(IMAGE)
+
+evaluate: ## Value your data in the container: make evaluate DATA=/path/to/data ASOF=YYYY-MM-DD
+	mkdir -p out
+	docker build -t $(IMAGE) .
+	docker run --rm --user $$(id -u):$$(id -g) -v "$(DATA):/data:ro" -v "$$(pwd)/out:/app/out" $(IMAGE) value --data /data --asof $(ASOF) --out /app/out
 
 test: ## Run the test suite (fast and slow)
 	uv run pytest -q
