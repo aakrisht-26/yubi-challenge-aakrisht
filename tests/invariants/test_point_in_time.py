@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 
 import pandas as pd
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -70,6 +71,7 @@ def future_changes(draw: st.DrawFn) -> tuple[dt.date, dict[str, pd.DataFrame | N
 
 
 @given(future_changes())
+@pytest.mark.slow
 def test_records_dated_after_t_never_change_the_as_of_t_view(
     case: tuple[dt.date, dict[str, pd.DataFrame | None]],
 ) -> None:

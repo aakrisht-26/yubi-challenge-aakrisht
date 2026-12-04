@@ -7,12 +7,14 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from ivengine import cli
 from ivengine.bench import environment
 from ivengine.bench.runner import make_portfolio, scaling
 
 
+@pytest.mark.slow
 def test_bench_quick_runs_under_30_seconds_and_writes_bench_json(tmp_path: Path) -> None:
     start = time.perf_counter()
     assert cli.main(["bench", "--quick", "--out", str(tmp_path)]) == 0

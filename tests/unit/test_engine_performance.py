@@ -14,6 +14,8 @@ from ivengine.config import EngineConfig, UncertaintyConfig
 from ivengine.data import MarketData, load_market_data
 from ivengine.sim import run_simulation
 
+pytestmark = pytest.mark.slow  # integration: runs in the slow-tests CI job
+
 COLD_LIMIT_S = 3.0
 WARM_LIMIT_S = 0.200
 WARM_INTERVALS_LIMIT_S = 0.300
