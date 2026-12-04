@@ -583,6 +583,8 @@ class QuoteCheck:
     calib_n: int
     verdict: str
     """"consistent" when p_value > check_alpha, "suspicious" otherwise, "unavailable" when the
+    calibration set is too small for any quote to reach p <= check_alpha (1 / (n + 1) >
+    check_alpha, that is n < 19 at the default 0.05), or when the
     quote or the model cannot be evaluated."""
 
 
@@ -630,7 +632,12 @@ def check_quote(
         p, verdict = float("nan"), "unavailable"
     else:
         p = conformal_pvalue(gc.scores, score)
-        verdict = "consistent" if p > cfg.uncertainty.check_alpha else "suspicious"
+        if 1.0 / (len(gc.scores) + 1) > cfg.uncertainty.check_alpha:
+            # Too few calibration scores: no quote could reach p <= check_alpha, so a
+            # "consistent" verdict would carry no information.
+            verdict = "unavailable"
+        else:
+            verdict = "consistent" if p > cfg.uncertainty.check_alpha else "suspicious"
     return QuoteCheck(
         isin,
         t,
