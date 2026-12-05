@@ -7,7 +7,7 @@ measured on hold-out trades.
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Tests: 653](https://img.shields.io/badge/tests-653-brightgreen)
-![Coverage: 96%](https://img.shields.io/badge/coverage-96%25-brightgreen)
+![Coverage: 97%](https://img.shields.io/badge/coverage-97%25-brightgreen)
 
 ![Fan charts in report.html](docs/images/report-fan-charts.png)
 
@@ -29,9 +29,9 @@ never sees that ground truth.
 | 90% coverage, illiquid bonds (last trade more than 60 business days before, or never traded) | 0.929 (day-bootstrap 95% [0.890, 0.963], 198 hold-outs) |
 | hold-out MAE, baseline | 6.73 bp, against 10.54 bp (last spread) and 20.35 bp (rating x tenor matrix); lower than last spread in all 8 scenarios, DM p <= 3e-04 |
 | QuantLib 1.44 parity | 3,400 generated bonds: schedules exact, clean price within 1e-9 per 100, yield within 1e-10 |
-| `make run` (cold build plus demo) | 56.0 to 63.4 s on GitHub runners (limit 3 minutes) |
+| `make run` (cold build plus demo) | 25.7 to 35.7 s on GitHub runners (limit 3 minutes) |
 | unseen market variants | 13 variants, 3 new seeds each: 90% coverage 0.889 to 0.906 per variant |
-| tests | 653, combined line coverage 96% in CI |
+| tests | 653, combined line coverage 97% in CI |
 
 Coverage and MAE are hold-out figures on business days 70 to 259 of the simulated baseline market
 (seed 20261206); the variants use seeds never seen in development. Every table is in
@@ -79,8 +79,8 @@ below come from that suite.
 
 Runtime on GitHub `ubuntu-24.04` runners, from a cold Docker state (images removed and the build
 cache pruned, so the base images, the uv image and every wheel are downloaded): `make run` took
-56.0 to 63.4 s and the demo itself 25.1 to 38.5 s
-over 2 CI runs of commit d4c9a97 (runs 47554203899 and 47554209650; limit in the PDF: 3
+25.7 to 35.7 s and the demo itself 13.1 to 20.7 s
+over 2 CI runs of commit 2bdce8d (runs 47573515147 and 47573519575; limit in the PDF: 3
 minutes). These times assume a data-centre network. Most of a cold build is downloading, so on a
 slow connection the download dominates: on a residential link of about 70 KB/s a local cold build
 took 1361 s, of which 287 s pulling the uv image and 873 s downloading wheels. Pulling the two base
