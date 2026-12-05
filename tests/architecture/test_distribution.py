@@ -87,3 +87,22 @@ def test_pages_workflow_publishes_the_site_page_and_the_demo_report() -> None:
     body = jobs(WORKFLOWS / "pages.yml")["build"]
     assert "cp site/index.html _site/index.html" in body
     assert "cp out/report.html _site/report.html" in body
+
+
+def test_release_grants_package_and_release_writes_to_one_job_each() -> None:
+    release = WORKFLOWS / "release.yml"
+    top = top_level(release)
+    assert 'tags: ["v*-submission"]' in top
+    assert "write" not in top
+    j = jobs(release)
+    assert {n for n, b in j.items() if "packages: write" in b} == {"image"}
+    assert {n for n, b in j.items() if "contents: write" in b} == {"release"}
+    assert "if: github.ref_type == 'tag'" in j["release"]
+
+
+def test_release_image_carries_the_oci_labels_and_checks_the_tag_against_the_version() -> None:
+    body = jobs(WORKFLOWS / "release.yml")["image"]
+    for key in ("source", "revision", "version", "licenses"):
+        assert f'--label "org.opencontainers.image.{key}=' in body, key
+    assert '"v${version}-submission"' in body
+    assert "uv build" in jobs(WORKFLOWS / "release.yml")["dist"]

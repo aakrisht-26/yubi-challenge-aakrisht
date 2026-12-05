@@ -6,7 +6,7 @@ measured on hold-out trades.
 [![CI](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/ci.yml?query=branch%3Amain)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![Tests: 658](https://img.shields.io/badge/tests-658-brightgreen)
+![Tests: 665](https://img.shields.io/badge/tests-665-brightgreen)
 ![Coverage: 97%](https://img.shields.io/badge/coverage-97%25-brightgreen)
 [![Pages](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/pages.yml/badge.svg?branch=main)](https://aakrisht-26.github.io/yubi-challenge-aakrisht/)
 
@@ -35,7 +35,7 @@ never sees that ground truth.
 | QuantLib 1.44 parity | 3,400 generated bonds: schedules exact, clean price within 1e-9 per 100, yield within 1e-10 |
 | `make run` (cold build plus demo) | 25.7 to 35.7 s on GitHub runners (limit 3 minutes) |
 | unseen market variants | 13 variants, 3 new seeds each: 90% coverage 0.889 to 0.906 per variant |
-| tests | 658, combined line coverage 97% in CI |
+| tests | 665, combined line coverage 97% in CI |
 
 Coverage and MAE are hold-out figures on business days 70 to 259 of the simulated baseline market
 (seed 20261206); the variants use seeds never seen in development. Every table is in
@@ -280,7 +280,8 @@ formulas in [docs/methodology.md](docs/methodology.md).
       config.py     every methodological setting, with documented defaults
     tests/          unit, invariants, edge, adversarial, parity, architecture
     tools/          render_docs.py: writes the numbers of the docs from the output files;
-                    audit_summary.py: the supply-chain job summary
+                    audit_summary.py: the supply-chain job summary; release_notes.py: the
+                    release body from CHANGELOG.md
     docs/           methodology, validation, outputs, data contract, conventions, architecture,
                     generalization; docs/adr/ holds the decision records
 
@@ -400,8 +401,8 @@ come from the docker-e2e job logs and are recorded in `tools/ci_runs.json`.
     uv run pytest -q -m slow           # backtest, bench, demo, long properties (two CI jobs)
     uv run pytest tests/parity -q      # QuantLib 1.44 parity
 
-658 tests: unit (487), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
-and architecture (20). CI combines coverage from the three test jobs and fails under 95%.
+665 tests: unit (492), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
+and architecture (22). CI combines coverage from the three test jobs and fails under 95%.
 
 The same quality gates can run before every commit: `.pre-commit-config.yaml` defines local hooks
 only (`ruff check`, `ruff format --check` and `mypy src`, each through `uv run --frozen`), so no
