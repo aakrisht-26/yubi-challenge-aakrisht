@@ -50,5 +50,8 @@ COPY --from=builder /app/.venv /app/.venv
 
 USER ive
 
+# Port of `ivengine serve` (README, "Run as a service"); the default command is still the demo.
+EXPOSE 8000
+
 ENTRYPOINT ["/app/.venv/bin/ivengine"]
 CMD ["demo"]
