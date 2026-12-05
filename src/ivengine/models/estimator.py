@@ -4,14 +4,24 @@ Observation days are processed in date order. For observation day d:
 
 1. Outlier stage (b): residuals of day d's observations against the latest earlier fit
    (surface + issuer effect), r = s - S_prev(x) - u_prev(k). Within day d's cross-section,
-   z = |r - median(r)| / max(1.4826 MAD, floor); an observation is dropped only if
+   z = |r - median(r)| / max(1.4826 MAD, floor); an observation is a candidate only if
    z > outlier_z AND |r| > outlier_abs_floor. A market-wide move shifts every r together, so
-   the median moves with it and nothing is dropped.
+   the median moves with it and nothing is flagged.
+   Corroboration (see :meth:`Estimator._corroborate`): a candidate is accepted when another
+   distinct observation of the same issuer deviates in the same direction by a comparable
+   amount, either a different bond on day d or any bond of the issuer within
+   ``outlier_confirm_days`` business days before d. A candidate without corroboration stays
+   pending for that window; a later comparable deviation of the issuer confirms it. A row
+   confirmed on day c is a valid observation for every fit dated c or later and for no fit
+   dated before c (``o_clean_from``), so confirmation never looks ahead. An isolated error is
+   never confirmed and stays out of every fit.
 2. The day's fit (see :meth:`Estimator._fit_core`): surface on the lookback window, issuer
    effects on the issuer window, bond residuals of day d, residual decay rho.
 
-Every step for day d reads only observations dated on or before d, so a fit, once computed, is
-reused by every later valuation and by the backtest (the FitHistory cache).
+Every step for day d reads only observations dated on or before d that are valid as of d
+(``o_clean_from <= d``), so a fit, once computed, is reused by every later valuation and by the
+backtest (the FitHistory cache), and a fit recomputed later (a hold-out fold, a non-observation
+day) is identical to one computed in date order.
 
 Valuation at t for a bond with features x (rating as of t):
 
@@ -23,6 +33,7 @@ with e_last = s_last - S_(t_last)(x_last) - u_k(t_last) from the bond's last cle
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import datetime as dt
 from dataclasses import dataclass, field
 from typing import Any
@@ -47,6 +58,8 @@ FloatArray = NDArray[np.float64]
 IntArray = NDArray[np.int64]
 
 EPOCH = np.datetime64("2000-01-03")  # a Monday
+NEVER = np.iinfo(np.int64).max
+"""o_clean_from of an observation that is not (or not yet) valid."""
 SENIORITY_INDEX = {s.value: i for i, s in enumerate(Seniority)}
 
 
@@ -119,6 +132,22 @@ class OutlierRecord:
     stage: str
     residual_bp: float
     z: float
+    row: int = -1
+    """Observation row, used to look up whether the candidate was confirmed later."""
+
+
+@dataclass(frozen=True)
+class Repricing:
+    """A confirmed issuer repricing: from fits dated ``confirm_day`` on, the issuer's
+    observations dated before ``break_day`` enter the fit shifted by ``jump``."""
+
+    issuer: int
+    break_day: int
+    """Calendar ordinal of the earliest observation of the confirming group."""
+    confirm_day: int
+    jump: float
+    """Median stage (b) residual of the rows that became valid and their same-day corroborators."""
+    rows: tuple[int, ...]
 
 
 class Estimator:
@@ -185,6 +214,19 @@ class Estimator:
         self.level_returns: dict[int, DayReturns] = {}
         """Per observation day: the global and band index returns."""
         self.outliers: list[OutlierRecord] = []
+        """Stage (b) candidates, confirmed or not (see ``confirmed``)."""
+        self.confirmed: dict[int, tuple[int, tuple[int, ...]]] = {}
+        """Corroborated candidate row -> (calendar day it became valid, corroborating rows)."""
+        self._pending: dict[int, float] = {}
+        """Candidate row -> stage (b) residual, while it can still be confirmed."""
+        self._deviations: dict[int, list[tuple[int, int, float]]] = {}
+        """Issuer -> recent (business day, row, stage (b) residual) of every evaluated row."""
+        self._last_eval: dict[int, tuple[int, dict[int, float]]] = {}
+        """Issuer -> (calendar day, {row: residual}) of its latest day with evaluated rows."""
+        self._eval_days: dict[int, list[int]] = {}
+        """Issuer -> calendar days with evaluated rows, in order."""
+        self.repricings: list[Repricing] = []
+        """Confirmed issuer repricings, in confirmation order."""
         self.observations: ObservationSet | None = None
 
     # --- ratings --------------------------------------------------------------------------------
@@ -231,7 +273,8 @@ class Estimator:
         self.o_ntrades = o["n_trades"].to_numpy(dtype=np.int64)
         self.o_disp = o["spread_dispersion"].to_numpy(dtype=np.float64)
         n = len(o)
-        self.o_clean = np.zeros(n, dtype=bool)
+        self.o_clean_from = np.full(n, NEVER, dtype=np.int64)
+        """Calendar day from which the observation is valid in fits (NEVER if rejected)."""
         self.o_s_own = np.full(n, np.nan)
         self.o_u_own = np.full(n, np.nan)
         self.o_e_own = np.full(n, np.nan)
@@ -260,6 +303,13 @@ class Estimator:
         hi = int(np.searchsorted(self.o_day, day, "right"))
         return np.arange(lo, hi, dtype=np.int64)
 
+    def clean_rows_on(self, day: int) -> IntArray:
+        """Observation rows dated ``day`` that are valid as of ``day``."""
+        self.advance(day)
+        rows = self._rows_on(day)
+        out: IntArray = rows[self.o_clean_from[rows] <= day]
+        return out
+
     def _process(self, d: int) -> None:
         cfg = self.cfg.observations
         rows = self._rows_on(d)
@@ -271,14 +321,16 @@ class Estimator:
         if cand.size:
             prev = self._last_fit
             if prev is None or prev.surface is None or prev.issuer is None:
-                self.o_clean[cand] = True
+                self.o_clean_from[cand] = d
                 prev = self._fit_core(d)
-                self.o_clean[cand] = False
-            if prev.surface is not None and prev.issuer is not None:
-                s = prev.surface.value(
+                self.o_clean_from[cand] = NEVER
+            surf, iss = prev.surface, prev.issuer
+            evaluated = surf is not None and iss is not None
+            if surf is not None and iss is not None:
+                s = surf.value(
                     self.o_ord[cand], self.o_sector[cand], self.o_seniority[cand], self.o_lt[cand]
                 )
-                r = self.o_spread[cand] - s - prev.issuer.u[self.o_issuer[cand]]
+                r = self.o_spread[cand] - s - iss.u[self.o_issuer[cand]]
                 med = float(np.median(r))
                 mad = float(np.median(np.abs(r - med)))
                 scale = max(1.4826 * mad, cfg.outlier_min_scale_bp * 1e-4)
@@ -297,17 +349,21 @@ class Estimator:
                         "b",
                         float(r[i] * 1e4),
                         float(z[i]),
+                        row,
                     )
                 )
-            keep = cand[~drop]
-            self.o_clean[keep] = True
+            accept = ~drop
+            if evaluated and cfg.outlier_confirm:
+                accept = self._corroborate(d, cand, r, drop)
+            keep = cand[accept]
+            self.o_clean_from[keep] = d
             for row in keep.tolist():
                 bnd = int(self.o_bond[row])
                 self.o_prev[row] = self._last_clean[bnd]
                 self._last_clean[bnd] = row
                 self._bond_clean_rows[bnd].append(row)
                 self._bond_clean_days[bnd].append(d)
-        ret = self._day_return(d, rows[self.o_clean[rows]], final_prev)
+        ret = self._day_return(d, rows[self.o_clean_from[rows] <= d], final_prev)
         level = level_prev * (1.0 + ret.vector())
         self.o_level[rows] = level[1 + self.o_band[rows]]
         self._lvl_days.append(d)
@@ -353,7 +409,7 @@ class Estimator:
         if exclude is not None and exclude.size and self._lvl_days[j - 1] == d:
             base = self._lvl_values[j - 2] if j >= 2 else ones
             today = self._rows_on(d)
-            today = today[self.o_clean[today] & ~np.isin(today, exclude)]
+            today = today[(self.o_clean_from[today] <= d) & ~np.isin(today, exclude)]
             ret = self._day_return(d, today, self._lvl_prev.get(d))
             out: FloatArray = base * (1.0 + ret.vector())
             return out
@@ -395,8 +451,18 @@ class Estimator:
         return fit
 
     def latest_fit_before(self, day: int) -> DayFit | None:
-        days = [k for k in self.history.fits if k < day]
-        return self.history.fits[max(days)] if days else None
+        """The final fit of the last observation day strictly before ``day``.
+
+        Only observation-day fits qualify: a fit cached for a non-observation date (by
+        :meth:`fit_at`) must not change what a later call sees, whatever was valued before.
+        """
+        self._build()
+        j = int(np.searchsorted(self.obs_days, day, "left"))
+        if j == 0:
+            return None
+        prev_day = int(self.obs_days[j - 1])
+        self.advance(prev_day)
+        return self.history.fits[prev_day]
 
     # --- the daily fit --------------------------------------------------------------------------
 
@@ -416,13 +482,14 @@ class Estimator:
         lo = int(np.searchsorted(self.o_day, start, "left"))
         hi = int(np.searchsorted(self.o_day, d, "right"))
         rows = np.arange(lo, hi, dtype=np.int64)
-        rows = rows[self.o_clean[rows]]
+        rows = rows[self.o_clean_from[rows] <= d]
         if exclude is not None and exclude.size:
             rows = rows[~np.isin(rows, exclude)]
         return rows
 
     def _fit_core(self, d: int, exclude: IntArray | None = None, store: bool = False) -> DayFit:
         sc, ic, rc = self.cfg.surface, self.cfg.issuer, self.cfg.residual
+        exclude = self._expand_exclude(d, exclude)
         rows = self._window(d, sc.lookback_days, exclude)
         w = self._weights(rows, d, sc.half_life_days)
         level = 1.0
@@ -460,7 +527,8 @@ class Estimator:
                 level=level,
                 band_levels=bands,
             )
-        today = rows[self.o_day[rows] == d]
+        # Rows whose own fit is day d: day d's observations and earlier ones confirmed on d.
+        today = rows[self.o_clean_from[rows] == d]
         s_loc = self.o_s_own.copy()
         s_loc[today] = surface.value(
             self.o_ord[today], self.o_sector[today], self.o_seniority[today], self.o_lt[today]
@@ -469,13 +537,25 @@ class Estimator:
         rows_i = rows_i[np.isfinite(s_loc[rows_i])]
         w_i = self._weights(rows_i, d, ic.half_life_days)
         r = self.o_spread[rows_i] - s_loc[rows_i]
+        if self.repricings:
+            # Confirmed repricings move the issuer's earlier residuals to its new level. The
+            # surface is fitted on the observations as they are: shifting them there too would
+            # let a heavily traded issuer move its own bucket and count the jump twice.
+            r = r + self._jump_shift(rows_i, d, exclude is not None and exclude.size > 0)
         issuer = issuer_effects(self.o_issuer[rows_i], r, w_i, self.n_issuers, ic)
+        if self.repricings:
+            # A confirmed repricing also moves the prior mean of the issuer effect from 0 to the
+            # jump J: u = (sum w (r + shift) + kappa J) / (W + kappa), so the jump is not shrunk
+            # away for an issuer with little weight in the window.
+            jumps = self._jump_total(d, exclude is not None and exclude.size > 0)
+            u = issuer.u + issuer.kappa * jumps / (issuer.weight + issuer.kappa)
+            issuer = dataclasses.replace(issuer, u=u)
         if not ic.enabled:
             issuer = no_issuer_effects(issuer)
         e_loc = self.o_e_own.copy()
         e_loc[today] = self.o_spread[today] - s_loc[today] - issuer.u[self.o_issuer[today]]
 
-        prev = self.o_prev[rows_i]
+        prev = self._prev_as_of(rows_i, d)
         in_window = np.zeros(len(self.o_day), dtype=bool)
         in_window[rows_i] = True
         has_prev = prev >= 0
@@ -531,7 +611,237 @@ class Estimator:
     # --- per-bond history -----------------------------------------------------------------------
 
     def last_clean_row(self, bond: int, day: int, strictly_before: bool = False) -> int:
-        """Last clean observation row of ``bond`` dated <= day (< day if strictly_before)."""
+        """Last observation row of ``bond`` dated <= day (< day if strictly_before) that is valid
+        as of ``day`` (as of the day before if strictly_before)."""
         days = self._bond_clean_days[bond]
+        rows = self._bond_clean_rows[bond]
         j = bisect.bisect_left(days, day) if strictly_before else bisect.bisect_right(days, day)
-        return self._bond_clean_rows[bond][j - 1] if j else -1
+        as_of = day - 1 if strictly_before else day
+        while j and self.o_clean_from[rows[j - 1]] > as_of:
+            j -= 1
+        return rows[j - 1] if j else -1
+
+    def _prev_as_of(self, rows: IntArray, d: int) -> IntArray:
+        """Previous observation of the same bond valid as of d, for each row (or -1).
+
+        o_prev is set when a row is processed; a candidate confirmed later sits between rows
+        processed before its confirmation, so bonds with a confirmation dated d or earlier are
+        looked up in their per-bond history instead.
+        """
+        prev = self.o_prev[rows].copy()
+        bonds = {int(self.o_bond[p]) for p, (c, _) in self.confirmed.items() if c <= d}
+        if not bonds:
+            return prev
+        for i in np.flatnonzero(np.isin(self.o_bond[rows], np.array(sorted(bonds)))):
+            row = int(rows[i])
+            prev[i] = self._last_valid_before(int(self.o_bond[row]), int(self.o_day[row]), d)
+        return prev
+
+    def _last_valid_before(self, bond: int, day: int, as_of: int) -> int:
+        """Last row of ``bond`` dated < day and valid as of ``as_of`` (or -1)."""
+        days = self._bond_clean_days[bond]
+        rows = self._bond_clean_rows[bond]
+        j = bisect.bisect_left(days, day)
+        while j and self.o_clean_from[rows[j - 1]] > as_of:
+            j -= 1
+        return rows[j - 1] if j else -1
+
+    # --- outlier corroboration ------------------------------------------------------------------
+
+    def _comparable(self, a: float | FloatArray, b: float) -> NDArray[np.bool_]:
+        """Same sign and min(|a|, |b|) >= ratio * max(|a|, |b|)."""
+        ratio = self.cfg.observations.outlier_confirm_ratio
+        a = np.asarray(a, dtype=np.float64)
+        out: NDArray[np.bool_] = (a * b > 0) & (
+            np.minimum(np.abs(a), abs(b)) >= ratio * np.maximum(np.abs(a), abs(b))
+        )
+        return out
+
+    def _corroborate(
+        self, d: int, cand: IntArray, r: FloatArray, drop: NDArray[np.bool_]
+    ) -> NDArray[np.bool_]:
+        """Accept corroborated stage (b) candidates of day d and confirm earlier pending ones.
+
+        A candidate row with residual r_i (issuer k) is accepted if
+        (i) a row of a different bond of issuer k on day d has a comparable residual, or
+        (ii) a row of issuer k (any bond) evaluated within ``outlier_confirm_days`` business
+            days before d had a comparable residual, or
+        (iii) a row of issuer k on the issuer's previous day with evaluated rows (however long
+            ago) had a comparable residual, so an issuer that trades less often than the window
+            can still confirm a repricing with its next trade.
+        Otherwise it is pending. A pending candidate p of issuer k is confirmed on day d when a
+        day-d row of issuer k has a comparable residual and d is within the window of p or is
+        the issuer's first day with evaluated rows after p; it is valid from d on (rows
+        confirmed on d are inserted into the per-bond history here). It is rejected for good
+        once the issuer has traded after p without confirming it and the window has passed.
+        Every issuer with rows accepted or confirmed this way gets one :class:`Repricing` for
+        day d. A residual comes from the fit before its own day; residuals of different days
+        are compared after removing the issuer's repricing jumps confirmed between them, so a
+        deviation that a confirmed repricing already explains corroborates nothing later.
+        Returns the accept mask over ``cand``.
+        """
+        oc = self.cfg.observations
+        window = oc.outlier_confirm_days
+        bd = business_day(dt.date.fromordinal(d))
+        issuers = self.o_issuer[cand]
+        bonds_today = self.o_bond[cand]
+        accept = ~drop
+        r_of = {int(row): float(x) for row, x in zip(cand.tolist(), r.tolist(), strict=True)}
+        groups: dict[int, dict[int, float]] = {}
+        """Issuer -> {row: residual} of rows made valid today and their corroborators."""
+        for i in np.flatnonzero(drop).tolist():
+            row, k, ri = int(cand[i]), int(issuers[i]), float(r[i])
+            same = (issuers == k) & (bonds_today != bonds_today[i]) & self._comparable(r, ri)
+            found = {int(x): r_of[int(x)] for x in cand[same]}
+            earlier = {
+                row_j: r_j
+                for bd_j, row_j, r_j in self._deviations.get(k, [])
+                if bd - bd_j <= window
+            }
+            last = self._last_eval.get(k)
+            if last is not None:
+                earlier.update(last[1])
+            for row_j, r_j in earlier.items():
+                r_adj = r_j - self._jumps_since(k, int(self.o_day[row_j]), d)
+                if bool(self._comparable(r_adj, ri)):
+                    found[row_j] = r_adj
+            if found:
+                accept[i] = True
+                self.confirmed[row] = (d, tuple(sorted(found)))
+                g = groups.setdefault(k, {})
+                g[row] = ri
+                g.update(found)
+            else:
+                self._pending[row] = ri
+        today_issuers = set(issuers.tolist())
+        for p in sorted(self._pending):
+            k = int(self.o_issuer[p])
+            if self.o_day[p] == d or k not in today_issuers:
+                continue
+            in_window = bd - int(self.o_bd[p]) <= window
+            last = self._last_eval.get(k)
+            consecutive = last is not None and last[0] == int(self.o_day[p])
+            rp = self._pending.pop(p)
+            rp_adj = rp - self._jumps_since(k, int(self.o_day[p]), d)
+            mates = (issuers == k) & self._comparable(r, rp_adj)
+            if not (mates.any() and (in_window or consecutive)):
+                if in_window:
+                    self._pending[p] = rp
+                continue
+            self.confirmed[p] = (d, tuple(int(x) for x in cand[mates]))
+            g = groups.setdefault(k, {})
+            g[p] = rp_adj
+            g.update({int(x): r_of[int(x)] for x in cand[mates]})
+            self.o_clean_from[p] = d
+            b = int(self.o_bond[p])
+            days = self._bond_clean_days[b]
+            j = bisect.bisect_right(days, int(self.o_day[p]))
+            days.insert(j, int(self.o_day[p]))
+            self._bond_clean_rows[b].insert(j, p)
+            self.o_prev[p] = self._bond_clean_rows[b][j - 1] if j else -1
+            self._last_clean[b] = self._bond_clean_rows[b][-1]
+        for k, g in sorted(groups.items()):
+            members = sorted(g)
+            # The jump is estimated from rows whose residuals are measured against fits that do
+            # not contain it yet: the rows made valid today and today's corroborators.
+            fresh = [
+                g[x]
+                for x in members
+                if self.o_day[x] == d or (x in self.confirmed and self.confirmed[x][0] == d)
+            ]
+            self.repricings.append(
+                Repricing(
+                    k,
+                    int(min(self.o_day[x] for x in members)),
+                    d,
+                    float(np.median(fresh)),
+                    tuple(members),
+                )
+            )
+        for k in np.unique(issuers).tolist():
+            kept = [x for x in self._deviations.get(k, []) if bd - x[0] < window]
+            mine = np.flatnonzero(issuers == k).tolist()
+            kept += [(bd, int(cand[j]), float(r[j])) for j in mine]
+            self._deviations[k] = kept
+            self._last_eval[k] = (d, {int(cand[j]): float(r[j]) for j in mine})
+            self._eval_days.setdefault(k, []).append(d)
+        return accept
+
+    def _jump_shift(self, rows: IntArray, d: int, skip_today: bool) -> FloatArray:
+        """Sum of confirmed repricing jumps that apply to each row in a fit dated d: those of
+        the row's issuer, confirmed on or before d, whose break is after the row's day. A
+        hold-out fold fit (``skip_today``) leaves out day d's repricings, whose jumps may be
+        estimated from the held-out rows."""
+        out = np.zeros(len(rows))
+        for rp in self.repricings:
+            if rp.confirm_day > d or (skip_today and rp.confirm_day == d):
+                continue
+            m = (self.o_issuer[rows] == rp.issuer) & (self.o_day[rows] < rp.break_day)
+            out[m] += rp.jump
+        return out
+
+    def _jumps_since(self, issuer: int, day: int, d: int) -> float:
+        """Sum of the issuer's repricing jumps confirmed on days in [day, d): those a fit before
+        ``day`` lacks and the fit before d contains."""
+        return float(
+            sum(
+                rp.jump
+                for rp in self.repricings
+                if rp.issuer == issuer and day <= rp.confirm_day < d
+            )
+        )
+
+    def _jump_total(self, d: int, skip_today: bool) -> FloatArray:
+        """Per issuer, the sum of the repricing jumps that apply in a fit dated d."""
+        out = np.zeros(self.n_issuers)
+        for rp in self.repricings:
+            if rp.confirm_day > d or (skip_today and rp.confirm_day == d):
+                continue
+            out[rp.issuer] += rp.jump
+        return out
+
+    def _expand_exclude(self, d: int, exclude: IntArray | None) -> IntArray | None:
+        """Add to a hold-out fold's excluded rows every row confirmed on day d only by excluded
+        rows, so a fold never enters its own fit through a confirmation."""
+        if exclude is None or not exclude.size or not self.confirmed:
+            return exclude
+        ex = {int(x) for x in exclude}
+        today = [(row, by) for row, (c, by) in self.confirmed.items() if c == d]
+        changed = True
+        while changed:
+            changed = False
+            for row, by in today:
+                if row not in ex and all(x in ex for x in by):
+                    ex.add(row)
+                    changed = True
+        return np.array(sorted(ex), dtype=np.int64)
+
+    def outlier_status(self, day: int) -> tuple[set[int], set[int]]:
+        """(issuers with pending candidates, issuers with recently confirmed candidates) as of
+        ``day``.
+
+        A candidate is pending as of ``day`` while it is not confirmed and can still be: within
+        the corroboration window, or before the issuer's next day with evaluated rows. A
+        confirmation counts for the window that ends on ``day``.
+        """
+        self.advance(day)
+        window = self.cfg.observations.outlier_confirm_days
+        bd = business_day(dt.date.fromordinal(day))
+        pending: set[int] = set()
+        for o in self.outliers:
+            row = o.row
+            if self.o_day[row] > day or self.o_clean_from[row] <= day:
+                continue
+            k = int(self.o_issuer[row])
+            if bd - int(self.o_bd[row]) <= window:
+                pending.add(k)
+                continue
+            days = self._eval_days.get(k, [])
+            if bisect.bisect_right(days, day) == bisect.bisect_right(days, int(self.o_day[row])):
+                pending.add(k)
+        absorbed = {
+            int(self.o_issuer[row])
+            for row, (c, _) in self.confirmed.items()
+            if c <= day and bd - business_day(dt.date.fromordinal(c)) <= window
+        }
+        return pending, absorbed

@@ -44,6 +44,18 @@ class ObservationConfig:
     cross-section exceeds outlier_z AND its residual exceeds this floor."""
     outlier_min_scale_bp: float = 10.0
     """Floor on 1.4826 * MAD in stage (b), so small cross-sections are not over-flagged."""
+    outlier_confirm: bool = True
+    """Stage (b) corroboration. A candidate (an observation that passes both thresholds above)
+    is accepted when another distinct observation of the same issuer deviates in the same
+    direction by a comparable amount: (i) a different bond on the same day, or (ii) any bond of
+    the issuer on an earlier day within ``outlier_confirm_days``; a later comparable deviation
+    within that window confirms a pending candidate from the confirming day on. False rejects
+    every candidate (the behaviour before Step 07c)."""
+    outlier_confirm_days: int = 5
+    """Corroboration window in business days."""
+    outlier_confirm_ratio: float = 0.5
+    """Two stage (b) residuals r1, r2 are comparable when they have the same sign and
+    min(|r1|, |r2|) >= outlier_confirm_ratio * max(|r1|, |r2|)."""
 
 
 @dataclass(frozen=True)
