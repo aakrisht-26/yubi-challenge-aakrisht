@@ -1,0 +1,152 @@
+name: Release
+
+# On a submission tag (v<version>-submission, matching the package version): build the image and
+# push it to ghcr.io/aakrisht-26/yubi-ive with OCI labels, build the wheel and sdist with uv, and
+# create or update the GitHub release with the CHANGELOG section, the image digest and both files.
+# A manual run on main pushes the image as sha-<commit> only and creates no release.
+
+on:
+  push:
+    tags: ["v*-submission"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.11.26"
+  IMAGE: ghcr.io/aakrisht-26/yubi-ive
+  SOURCE_URL: https://github.com/aakrisht-26/yubi-challenge-aakrisht
+
+jobs:
+  image:
+    name: image (build, label, push to GHCR)
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Version and tags
+        id: meta
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          test -n "$version" || { echo "::error::no version in pyproject.toml"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "$GITHUB_REF_NAME" != "v${version}-submission" ]; then
+              echo "::error::tag ${GITHUB_REF_NAME} does not match the package version ${version}"
+              exit 1
+            fi
+            tags="${version} ${GITHUB_REF_NAME} latest"
+          else
+            tags="sha-${GITHUB_SHA::7}"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+          echo "version ${version}, tags ${tags}"
+      - name: Build
+        run: |
+          args=()
+          for t in ${{ steps.meta.outputs.tags }}; do args+=(-t "${IMAGE}:${t}"); done
+          docker build "${args[@]}" \
+            --label "org.opencontainers.image.source=${SOURCE_URL}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.version=${{ steps.meta.outputs.version }}" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            --label "org.opencontainers.image.title=IVE: Illiquid Valuation Engine" \
+            --label "org.opencontainers.image.description=Illiquid bond valuation engine with calibrated uncertainty" \
+            .
+      - name: Smoke-test the built image
+        run: |
+          first=$(echo ${{ steps.meta.outputs.tags }} | cut -d' ' -f1)
+          docker run --rm "${IMAGE}:${first}" --version | tee version.txt
+          grep -qx "ivengine ${{ steps.meta.outputs.version }}" version.txt
+      - name: Push
+        id: push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for t in ${{ steps.meta.outputs.tags }}; do docker push "${IMAGE}:${t}"; done
+          docker logout ghcr.io
+          first=$(echo ${{ steps.meta.outputs.tags }} | cut -d' ' -f1)
+          ref=$(docker image inspect "${IMAGE}:${first}" --format '{{index .RepoDigests 0}}')
+          digest=${ref#*@}
+          case "$digest" in sha256:*) ;; *) echo "::error::no digest after push"; exit 1;; esac
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Container image"
+            echo ""
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| image | \`${IMAGE}\` |"
+            echo "| tags | ${{ steps.meta.outputs.tags }} |"
+            echo "| digest | \`${digest}\` |"
+            echo "| revision | ${GITHUB_SHA} |"
+            echo ""
+            echo "    docker pull ${IMAGE}@${digest}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  dist:
+    name: dist (uv build wheel and sdist)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Build and check the distributions
+        run: |
+          uv build --out-dir dist
+          ls -la dist
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          test -f "dist/ivengine-${version}-py3-none-any.whl"
+          test -f "dist/ivengine-${version}.tar.gz"
+          (cd dist && sha256sum * | tee SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: release (notes from CHANGELOG, attach wheel and sdist)
+    if: github.ref_type == 'tag'
+    needs: [image, dist]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.image.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          python3 tools/release_notes.py "$VERSION" --image "${IMAGE}@${DIGEST}" > notes.md
+          cat notes.md
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest \
+              --title "v${VERSION}" --notes-file notes.md
+          fi
+          gh release view "$GITHUB_REF_NAME" --json url,assets --jq '.url, .assets[].name'

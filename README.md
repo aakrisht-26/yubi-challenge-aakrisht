@@ -6,8 +6,13 @@ measured on hold-out trades.
 [![CI](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/ci.yml?query=branch%3Amain)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![Tests: 653](https://img.shields.io/badge/tests-653-brightgreen)
+![Tests: 686](https://img.shields.io/badge/tests-686-brightgreen)
 ![Coverage: 97%](https://img.shields.io/badge/coverage-97%25-brightgreen)
+[![Pages](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/pages.yml/badge.svg?branch=main)](https://aakrisht-26.github.io/yubi-challenge-aakrisht/)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/aakrisht-26/yubi-challenge-aakrisht)
+
+**[View the sample report](https://aakrisht-26.github.io/yubi-challenge-aakrisht/)**: the `report.html` of the
+default demo, rebuilt in the Docker image and published to GitHub Pages on every push to main.
 
 ![Fan charts in report.html](docs/images/report-fan-charts.png)
 
@@ -31,7 +36,7 @@ never sees that ground truth.
 | QuantLib 1.44 parity | 3,400 generated bonds: schedules exact, clean price within 1e-9 per 100, yield within 1e-10 |
 | `make run` (cold build plus demo) | 25.7 to 35.7 s on GitHub runners (limit 3 minutes) |
 | unseen market variants | 13 variants, 3 new seeds each: 90% coverage 0.889 to 0.906 per variant |
-| tests | 653, combined line coverage 97% in CI |
+| tests | 686, combined line coverage 97% in CI |
 
 Coverage and MAE are hold-out figures on business days 70 to 259 of the simulated baseline market
 (seed 20261206); the variants use seeds never seen in development. Every table is in
@@ -53,6 +58,7 @@ The design choices behind them are recorded in [docs/adr/](docs/adr/README.md).
 - [Documentation and known limitations](#documentation-and-known-limitations)
 - [Decision records](#decision-records)
 - [License](#license)
+- [Contributing](CONTRIBUTING.md): development setup, tests and the pull request checklist
 
 ## Quick start
 
@@ -189,12 +195,27 @@ numbers are identical. Interactive OpenAPI documentation is at `/docs`.
 | `POST /value` | `{"asof": "2025-12-30", "isins": [...], "levels": [...]}` (`isins` and `levels` optional): one valuation per bond with the columns of valuations.csv, the per-level intervals in `intervals` |
 | `GET /explain/{isin}?asof=2025-12-30` | the decomposition of `ivengine explain --json` |
 | `POST /check-quote` | `{"asof": "2025-12-30", "isin": "...", "price": 95.07}`: the conformal p-value and verdict of `ivengine check-quote` |
+| `GET /metrics` | request counts and latency histograms per endpoint in the Prometheus text format |
 
 A malformed body or date, a level outside (0, 1) and a non-positive price give 422 with the
 field and the reason; an ISIN that is not in bonds.csv gives 404; a bond that is not alive on the
 date gives 422. Numbers the engine cannot support are `null` and the `flags` field says why.
 Requests that run the engine are served one at a time, because its daily-fit caches are shared.
 Field-by-field description: [docs/outputs.md](docs/outputs.md#rest-service).
+
+Observability, with no extra dependency:
+
+- **Request ID.** Every response, errors included, has an `X-Request-ID` header. A client's own
+  ID is kept when it is 1 to 128 characters from `A-Z a-z 0-9 . _ : -`; otherwise the service
+  generates one (UUID4 in hex). An unhandled error is a JSON 500 that carries the ID.
+- **Access log.** One JSON line per request on stdout, in place of uvicorn's text access log:
+  `{"ts": ..., "request_id": ..., "method": "POST", "path": "/value", "endpoint": "/value",
+  "status": 200, "latency_ms": 41.2}`. `path` has no query string; `endpoint` is the route
+  template (`/explain/{isin}`).
+- **Metrics.** `GET /metrics` serves `ive_http_requests_total{method, endpoint, status}`,
+  the histogram `ive_http_request_duration_seconds{method, endpoint}` (buckets 5 ms to 30 s) and
+  `ive_build_info{version}`. Paths that match no route count as `endpoint="unmatched"`, so
+  clients cannot create new series. Details: [docs/outputs.md](docs/outputs.md#observability).
 
 In the container, with the data mounted read-only (Windows PowerShell):
 
@@ -204,6 +225,8 @@ docker run --rm -p 8000:8000 -v "C:\path\to\data:/data:ro" yubi-ive:local serve 
 Invoke-RestMethod http://localhost:8000/health
 Invoke-RestMethod -Method Post -Uri http://localhost:8000/value -ContentType "application/json" -Body '{"asof": "2025-06-30", "isins": ["INE001A07011"]}'
 Invoke-RestMethod -Method Post -Uri http://localhost:8000/check-quote -ContentType "application/json" -Body '{"asof": "2025-06-30", "isin": "INE001A07011", "price": 101.10}'
+(Invoke-WebRequest http://localhost:8000/health -Headers @{"X-Request-ID" = "my-trace-1"}).Headers["X-Request-ID"]
+(Invoke-WebRequest http://localhost:8000/metrics).Content
 ```
 
 POSIX shell:
@@ -212,6 +235,8 @@ POSIX shell:
     curl -s http://localhost:8000/health
     curl -s -X POST http://localhost:8000/value -H 'content-type: application/json' \
       -d '{"asof": "2025-06-30", "isins": ["INE001A07011"]}'
+    curl -si http://localhost:8000/health -H 'X-Request-ID: my-trace-1' | grep -i x-request-id
+    curl -s http://localhost:8000/metrics
 
 Then open http://localhost:8000/docs. Without Docker: `uv run ivengine serve --data DIR`
 (default host 127.0.0.1, port 8000). `--host 0.0.0.0` is needed inside a container so that the
@@ -276,7 +301,8 @@ formulas in [docs/methodology.md](docs/methodology.md).
       config.py     every methodological setting, with documented defaults
     tests/          unit, invariants, edge, adversarial, parity, architecture
     tools/          render_docs.py: writes the numbers of the docs from the output files;
-                    audit_summary.py: the supply-chain job summary
+                    audit_summary.py: the supply-chain job summary; release_notes.py: the
+                    release body from CHANGELOG.md
     docs/           methodology, validation, outputs, data contract, conventions, architecture,
                     generalization; docs/adr/ holds the decision records
 
@@ -396,8 +422,14 @@ come from the docker-e2e job logs and are recorded in `tools/ci_runs.json`.
     uv run pytest -q -m slow           # backtest, bench, demo, long properties (two CI jobs)
     uv run pytest tests/parity -q      # QuantLib 1.44 parity
 
-653 tests: unit (487), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
-and architecture (15). CI combines coverage from the three test jobs and fails under 95%.
+686 tests: unit (512), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
+and architecture (23). CI combines coverage from the three test jobs and fails under 95%.
+
+`.devcontainer/` defines a development container for VS Code Dev Containers and GitHub
+Codespaces (badge at the top): the runtime image's digest-pinned Python 3.12 base, uv 0.11.26
+from its digest-pinned image, git and make, the Python and Ruff extensions, and
+`uv sync --frozen` as the post-create command. The CI job `devcontainer` builds it and runs that
+command and the smoke tests in it.
 
 The same quality gates can run before every commit: `.pre-commit-config.yaml` defines local hooks
 only (`ruff check`, `ruff format --check` and `mypy src`, each through `uv run --frozen`), so no
@@ -479,6 +511,8 @@ pins stay exact for reproducibility; advisories are reviewed by hand from the jo
 - [docs/adr/](docs/adr/README.md): decision records for the main design choices.
 - [SUBMISSION.md](SUBMISSION.md): the challenge write-up.
 - [CHANGELOG.md](CHANGELOG.md): release history.
+- [CONTRIBUTING.md](CONTRIBUTING.md): development setup, tests, rendering the docs, commit
+  conventions and the pull request checklist.
 
 Known limitations (measured; details in docs/methodology.md):
 

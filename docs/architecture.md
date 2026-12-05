@@ -20,6 +20,7 @@ flowchart BT
     explain["explain.py"] --> engine
     service["service.py (REST)"] --> explain
     service --> report
+    service --> observability["observability.py"]
     overrides["overrides.py"] --> config
     sim["sim"] --> data
     backtest["backtest"] --> engine
@@ -49,7 +50,9 @@ Above the engine: `backtest` evaluates the engine against the simulator (includi
 generalization study, `backtest/generalization.py`), `report` writes output files and runs the
 demo, `bench` measures latency, `service.py` serves `value`, `explain` and the quote check over
 HTTP (FastAPI; requests that run the engine are serialized by a lock because the caches below are
-shared), and `cli.py` exposes all of them.
+shared; `observability.py` adds the request IDs, the JSON access log and the Prometheus
+metrics, whose latency buckets are operational settings, not methodology), and `cli.py` exposes
+all of them.
 `tests/architecture/test_docs.py` checks the SUBMISSION.md template and word limit.
 
 ## Data flow of one valuation

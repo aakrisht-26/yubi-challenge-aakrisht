@@ -183,6 +183,7 @@ across requests. The OpenAPI schema is at `/openapi.json` and the interactive do
 | `POST /value` | `asof` (date), `isins` (optional, non-empty list), `levels` (optional; decimals or percentages, 90% always added) | `asof`, `method` ("hier"), `levels`, `count`, `valuations` |
 | `GET /explain/{isin}` | query `asof` | the JSON of `ivengine explain --json` |
 | `POST /check-quote` | `asof`, `isin`, `price` (clean, per 100, finite and positive) | the quote check below |
+| `GET /metrics` | none | Prometheus text format 0.0.4 (section Observability below) |
 
 **valuations.** Each item has the columns of valuations.csv above, with the same names and units,
 except that the per-level columns are grouped: `intervals` is a list with one object per level,
@@ -221,3 +222,43 @@ with `isins` the bonds come in the requested order.
 
 Sections 4 to 7 and 9 need a backtest or the simulator's fair values and are left out of a
 `value` report on real data.
+
+### Observability
+
+Implemented in `src/ivengine/observability.py` as a plain ASGI middleware, with no dependency
+beyond FastAPI and its Starlette.
+
+**X-Request-ID.** Every response carries the header, including 404, 422 and 500 responses and
+`/metrics`. An incoming `X-Request-ID` is kept if it has 1 to 128 characters, all from
+`A-Z a-z 0-9 . _ : -`; anything else (empty, longer, spaces, quotes, control or non-ASCII
+characters) is replaced by a new UUID4 in hex, so a client cannot inject text into headers or log
+lines. An exception that escapes a handler becomes `500 {"detail": "internal server error",
+"request_id": "..."}`, and its traceback is logged on the `ivengine.service` logger with the same ID.
+
+**Access log.** `ivengine serve` writes one JSON object per request to stdout (logger
+`ivengine.access`) and turns off uvicorn's text access log; uvicorn's start-up and shutdown
+messages are unchanged.
+
+| key | meaning |
+| --- | --- |
+| `ts` | time the request finished, UTC, ISO 8601 with milliseconds |
+| `request_id` | the `X-Request-ID` of the response |
+| `method` | HTTP method; `OTHER` for a method outside GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS |
+| `path` | request path, without the query string |
+| `endpoint` | route template (`/explain/{isin}`), or `unmatched` when no route serves the path |
+| `status` | response status code |
+| `latency_ms` | milliseconds from receiving the request to the end of the response, including any wait for the engine lock |
+
+**Metrics.** `GET /metrics` returns `text/plain; version=0.0.4; charset=utf-8`. Counts start at
+zero when the service starts and are kept in memory; a scrape is counted after it is rendered.
+
+| series | type | labels |
+| --- | --- | --- |
+| `ive_build_info` | gauge, always 1 | `version` |
+| `ive_http_requests_total` | counter | `method`, `endpoint`, `status` |
+| `ive_http_request_duration_seconds` | histogram (`_bucket` with `le`, `_sum`, `_count`) | `method`, `endpoint` |
+
+Histogram buckets (seconds): 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30 and
+`+Inf`. `method` and `endpoint` take the same bounded values as in the access log, so the number of
+series does not grow with the paths clients request. Label values are escaped as the text format
+requires.

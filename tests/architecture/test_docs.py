@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SUBMISSION = ROOT / "SUBMISSION.md"
 README = ROOT / "README.md"
 CHANGELOG = ROOT / "CHANGELOG.md"
+CONTRIBUTING = ROOT / "CONTRIBUTING.md"
 ADR_DIR = ROOT / "docs" / "adr"
 MAX_WORDS = 800
 """The PDF's limit. It does not say how words are counted, so SUBMISSION.md keeps a margin under
@@ -78,7 +79,7 @@ def test_submission_has_the_eight_sections_in_template_order() -> None:
 
 
 def test_docs_use_no_em_or_en_dashes() -> None:
-    files = [README, SUBMISSION, CHANGELOG, *sorted((ROOT / "docs").rglob("*.md"))]
+    files = [README, SUBMISSION, CHANGELOG, CONTRIBUTING, *sorted((ROOT / "docs").rglob("*.md"))]
     for f in files:
         text = f.read_text(encoding="utf-8")
         assert all(chr(c) not in text for c in (0x2014, 0x2013)), f.name
@@ -114,7 +115,7 @@ def github_anchors(path: Path) -> set[str]:
 
 
 def test_links_in_readme_changelog_and_decision_records_resolve_to_files_and_headings() -> None:
-    files = [README, CHANGELOG, *sorted(ADR_DIR.glob("*.md"))]
+    files = [README, CHANGELOG, CONTRIBUTING, *sorted(ADR_DIR.glob("*.md"))]
     checked = 0
     for f in files:
         text = f.read_text(encoding="utf-8")

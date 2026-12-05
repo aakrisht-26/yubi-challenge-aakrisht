@@ -10,6 +10,10 @@ The engine memoizes daily fits per market and config and those caches are not th
 requests that touch the engine run one at a time under a lock. Responses follow the columns and
 keys of docs/outputs.md; numbers that the engine cannot support are ``null`` (NaN in the CSV)
 and the ``flags`` field says why. Interactive OpenAPI documentation is served at ``/docs``.
+
+Every response carries an ``X-Request-ID`` header, every request is logged as one JSON line and
+``GET /metrics`` serves request counts and latency histograms in the Prometheus text format
+(``ivengine.observability``).
 """
 
 from __future__ import annotations
@@ -25,13 +29,14 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ivengine import __version__, engine
 from ivengine.config import EngineConfig
 from ivengine.data import load_market_data
 from ivengine.explain import explain
+from ivengine.observability import CONTENT_TYPE, Metrics, Observability
 from ivengine.report.outputs import BASE_COLUMNS, export_frame
 from ivengine.report.run import engine_config, quote_check
 from ivengine.uncertainty.intervals import level_tag
@@ -355,6 +360,9 @@ def create_app(data_dir: str | Path, config: EngineConfig | None = None) -> Fast
         ),
     )
     app.state.service = svc
+    metrics = Metrics()
+    app.state.metrics = metrics
+    app.add_middleware(Observability, metrics=metrics, routes=lambda: app.routes)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -445,5 +453,13 @@ def create_app(data_dir: str | Path, config: EngineConfig | None = None) -> Fast
                 422, f"{req.isin} is not alive on {req.asof} (issue to maturity)"
             ) from None
         return CheckQuoteResponse.model_validate(_clean(q))
+
+    @app.get(
+        "/metrics",
+        response_class=PlainTextResponse,
+        summary="Request counts and latency histograms (Prometheus text format 0.0.4)",
+    )
+    def prometheus_metrics() -> Response:
+        return Response(metrics.render(__version__), media_type=CONTENT_TYPE)
 
     return app

@@ -70,8 +70,9 @@ SUBCOMMANDS: dict[str, tuple[str, str]] = {
         f"examples:\n  ivengine serve --data {FIXTURE_HINT}\n"
         "  ivengine serve --data /data --host 0.0.0.0 --port 8000   # inside a container\n\n"
         "endpoints: GET /health, GET /bonds, POST /value, GET /explain/{isin}?asof=DATE,\n"
-        "POST /check-quote (docs/outputs.md, REST service). The data is loaded once and only "
-        "read.",
+        "POST /check-quote, GET /metrics (docs/outputs.md, REST service). The data is loaded\n"
+        "once and only read. Every response has an X-Request-ID header, and each request is\n"
+        "logged as one JSON line on stdout.",
     ),
     "demo": (
         "Run the end-to-end demo on simulated sample data (one command).",
@@ -381,11 +382,14 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         raise UsageError(f"--data {str(args.data)!r} is not a directory")
     import uvicorn
 
+    from ivengine.observability import configure_access_log
     from ivengine.service import create_app
 
     app = create_app(args.data, base)
     print(f"ivengine serve: {args.data} loaded; docs at http://{args.host}:{args.port}/docs")
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    # JSON access lines on stdout replace uvicorn's plain-text access log.
+    configure_access_log()
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info", access_log=False)
     return EXIT_OK
 
 
