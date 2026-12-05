@@ -62,6 +62,13 @@ def test_submission_has_every_header_field_in_order_with_a_value() -> None:
     assert positions[-1] < text.index(f"## {SECTIONS[0]}")
 
 
+def test_submission_target_commit_hash_is_a_lowercase_hex_commit_id() -> None:
+    text = SUBMISSION.read_text(encoding="utf-8")
+    m = re.search(r"^\*\*Target Commit Hash:\*\*\s*(\S+)\s*$", text, flags=re.MULTILINE)
+    assert m is not None
+    assert re.fullmatch(r"[0-9a-f]{7,40}", m.group(1)), m.group(1)
+
+
 def test_submission_has_the_eight_sections_in_template_order() -> None:
     text = SUBMISSION.read_text(encoding="utf-8")
     headings = re.findall(r"^## (.+)$", text, flags=re.MULTILINE)

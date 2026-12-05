@@ -6,7 +6,7 @@
 
 **GitHub Repository Link:** https://github.com/aakrisht-26/yubi-challenge-aakrisht
 
-**Target Commit Hash:** TO_BE_SET_AT_FREEZE
+**Target Commit Hash:** e7ac31f
 
 ## 1. Problem Definition
 

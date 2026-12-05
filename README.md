@@ -308,8 +308,8 @@ come from the docker-e2e job logs and are recorded in `tools/ci_runs.json`.
     uv run pytest -q -m slow           # backtest, bench, demo, long properties (two CI jobs)
     uv run pytest tests/parity -q      # QuantLib 1.44 parity
 
-610 tests: unit (447), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
-and architecture (12). CI combines coverage from the three test jobs and fails under 95%.
+611 tests: unit (447), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
+and architecture (13). CI combines coverage from the three test jobs and fails under 95%.
 
 Invariants proven by tests:
 
