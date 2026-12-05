@@ -44,6 +44,7 @@ SCENARIOS: tuple[str, ...] = (
     "liquidity_drought",
     "dirty_data",
     "downgrade_wave",
+    "issuer_repricing",
 )
 SEEDS: tuple[int, ...] = (20261206, 20261207, 20261208, 20261209, 20261210)
 ABLATIONS: tuple[str, ...] = (

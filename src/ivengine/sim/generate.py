@@ -14,6 +14,7 @@ Model (all parameters in :class:`ivengine.sim.config.SimConfig`):
   True clean prices come from :mod:`ivengine.bondmath`.
 - Rating actions: daily Bernoulli draws with annual intensities; each adds a jump to the issuer
   AR(1) component.
+- Issuer repricings (optional): persistent issuer-specific spread shifts with no rating action.
 - Trading: per-bond Poisson intensity from issue size, rating, age and a heavy-tailed multiplier.
   Observed yield = true yield + noise that grows as the trade size shrinks.
 - Contamination: fat-finger prints (gross price errors of a few points, or subtle yield
@@ -41,7 +42,7 @@ from ivengine.bondmath.daycount import shift_years
 from ivengine.data.schema import RATING_SCALE
 from ivengine.sim.config import SECTORS, SimConfig
 
-N_STREAMS = 8
+N_STREAMS = 9
 (
     STREAM_CURVE,
     STREAM_QUOTES,
@@ -51,7 +52,10 @@ N_STREAMS = 8
     STREAM_SPREADS,
     STREAM_TRADING,
     STREAM_CONTAMINATION,
+    STREAM_REPRICING,
 ) = range(N_STREAMS)
+"""SeedSequence children are fixed by their index, so adding a stream at the end leaves the draws
+of the others unchanged."""
 
 DAYS_PER_YEAR_BUSINESS = 252.0
 
@@ -304,6 +308,27 @@ def generate_market(config: SimConfig, seed: int) -> SimResult:
         sc.liquidity_reference_size / bonds["issue_size"].to_numpy()
     ) ** sc.liquidity_size_power
     liquidity = _ar1(rng, n_days, n_bonds, sc.liquidity_phi, sc.liquidity_vol) * liq_scale
+
+    # --- issuer repricings (no rating action) ---------------------------------------------------
+    if ev.repricing_days:
+        if len(ev.repricing_days) != len(ev.repricing_sizes):
+            raise ValueError("repricing_days and repricing_sizes must have the same length")
+        rrng = streams[STREAM_REPRICING]
+        taken: set[int] = set()
+        for t_rep, size in zip(ev.repricing_days, ev.repricing_sizes, strict=True):
+            if not 0 <= t_rep < n_days:
+                continue
+            ok = [
+                i
+                for i in range(n_iss)
+                if counts[i] >= 2 and i not in taken and (size >= 0 or ordinal0[i] >= 6)
+            ]
+            if not ok:
+                continue
+            i = int(ok[int(rrng.integers(0, len(ok)))])
+            taken.add(i)
+            issuer_ar[t_rep:, i] += size
+            event_rows.append((days[t_rep], "issuer_repricing", issuer_ids[i], "", "", size))
 
     sector_mult = np.array(sc.sector_multipliers)[sector_idx[bonds["issuer_index"].to_numpy()]]
     seniority_add = np.array(

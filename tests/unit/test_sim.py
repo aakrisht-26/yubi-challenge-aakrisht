@@ -313,6 +313,35 @@ def test_each_stress_scenario_is_calm_plus_one_effect_and_differs_from_baseline(
         assert not same, name
 
 
+def test_issuer_repricing_moves_one_issuer_per_event_by_its_size_with_no_rating_action() -> None:
+    from ivengine.sim.config import REPRICING_SIZES
+
+    days = (10, 20, 30, 40, 45, 50)  # inside SMALL's 60-day horizon
+    cfg = scenario_config("issuer_repricing", SMALL)
+    cfg = dataclasses.replace(cfg, events=dataclasses.replace(cfg.events, repricing_days=days))
+    seed = 4
+    rep = generate_market(cfg, seed=seed)
+    calm = generate_market(scenario_config("calm", SMALL), seed=seed)
+    ev = rep.events[rep.events["event_type"] == "issuer_repricing"]
+    assert not set(rep.events["event_type"]) & {"rating_downgrade", "rating_upgrade"}
+    assert len(rep.rating_actions) == len(calm.rating_actions)
+    assert ev["value"].tolist() == list(REPRICING_SIZES)
+    assert ev["issuer_id"].is_unique
+    assert (ev["value"] > 0).any() and (ev["value"] < 0).any()
+    issuer_of = rep.bonds.set_index("isin")["issuer_id"]
+    diff = rep.fair_values.merge(calm.fair_values, on=["date", "isin"], suffixes=("", "_calm"))
+    diff["move"] = diff["fair_spread"] - diff["fair_spread_calm"]
+    diff["issuer"] = diff["isin"].map(issuer_of)
+    moved = diff[diff["move"].abs() > 1e-12]
+    assert set(moved["issuer"]) == set(ev["issuer_id"])
+    for e in ev.itertuples():
+        mine = diff[diff["issuer"] == e.issuer_id]
+        assert (mine.loc[mine["date"] < e.date, "move"].abs() < 1e-12).all()
+        after = mine.loc[mine["date"] >= e.date, "move"]
+        assert after.to_numpy() == pytest.approx(e.value, abs=1e-12)
+    assert (rep.bonds.groupby("issuer_id").size()[ev["issuer_id"]] >= 2).all()
+
+
 # --- misc ---------------------------------------------------------------------------------------
 
 
