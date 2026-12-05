@@ -10,7 +10,18 @@ import pytest
 import ivengine
 from ivengine import cli
 
-COMMANDS = ["validate", "value", "check-quote", "demo", "simulate", "backtest", "bench"]
+COMMANDS = [
+    "validate",
+    "value",
+    "check-quote",
+    "explain",
+    "demo",
+    "simulate",
+    "backtest",
+    "generalize",
+    "config",
+    "bench",
+]
 
 
 def test_package_imports_and_exposes_version() -> None:

@@ -18,10 +18,11 @@ import numpy as np
 import pandas as pd
 
 from ivengine import __version__, engine
-from ivengine.atomic import write_atomic, write_json
+from ivengine.atomic import json_safe, write_atomic, write_json
 from ivengine.bench.environment import environment
 from ivengine.config import EngineConfig
 from ivengine.data import DataQualityReport, MarketData
+from ivengine.overrides import config_diff
 from ivengine.report.html import FanSeries, ReportContext, build_report
 from ivengine.report.outputs import (
     config_hash,
@@ -38,13 +39,16 @@ FAN_BONDS = 3
 FAN_WINDOW_DAYS = 120
 
 
-def engine_config(levels: tuple[float, ...] | None = None) -> EngineConfig:
-    """Default engine config, with the given interval levels plus the grade level (90%)."""
-    cfg = EngineConfig()
-    if not levels:
-        return cfg
+def engine_config(
+    levels: tuple[float, ...] | None = None, base: EngineConfig | None = None
+) -> EngineConfig:
+    """``base`` (default: the defaults) with the given interval levels, or its own levels, plus
+    the grade level (90%)."""
+    cfg = base or EngineConfig()
     u = cfg.uncertainty
-    lv = tuple(sorted(set(levels) | {u.grade_level}))
+    lv = tuple(sorted(set(levels or u.levels) | {u.grade_level}))
+    if lv == u.levels:
+        return cfg
     return dataclasses.replace(cfg, uncertainty=dataclasses.replace(u, levels=lv))
 
 
@@ -169,10 +173,11 @@ def compute_value(
     levels: tuple[float, ...] | None = None,
     fair: pd.DataFrame | None = None,
     quote_fn: QuoteFn | None = None,
+    base: EngineConfig | None = None,
 ) -> ValueComputation:
     """Value as of ``asof`` (data dated on or before it only), then the fan-chart histories and
     the optional quote check, each timed."""
-    cfg = engine_config(levels)
+    cfg = engine_config(levels, base)
     view = market.as_of(asof)
     t0 = time.perf_counter()
     v = engine.value(asof, view, cfg, method)
@@ -208,15 +213,16 @@ def run_value(
     started_at: float | None = None,
     computed: ValueComputation | None = None,
     computed_label: str = "",
+    base: EngineConfig | None = None,
 ) -> ValueResult:
     """Value as of ``asof`` using only data dated on or before it, and write every output.
 
     ``computed`` is the engine work done elsewhere (the demo computes it in a worker process
     while the backtest runs); its stage names get ``computed_label`` appended."""
-    cfg = engine_config(levels)
+    cfg = engine_config(levels, base)
     view = market.as_of(asof)
     if computed is None:
-        computed = compute_value(market, asof, method, levels, fair, quote_fn)
+        computed = compute_value(market, asof, method, levels, fair, quote_fn, base)
         label = ""
     else:
         label = computed_label
@@ -254,6 +260,7 @@ def run_value(
             )
         },
         "environment": env,
+        "config_overrides": json_safe(config_diff(base or EngineConfig())),
         **(extra_summary or {}),
     }
     t2 = time.perf_counter()

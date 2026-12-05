@@ -30,7 +30,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -84,11 +84,20 @@ class DemoConfig:
     """None keeps the simulator's standard horizon (260 business days)."""
     event_days: tuple[int, int] | None = DEMO_EVENT_DAYS
     """(rate shock day, credit stress day); None keeps the simulator's standard days."""
+    engine: EngineConfig = field(default_factory=EngineConfig)
+    """Engine settings (``--set`` overrides) for every stage."""
 
     @classmethod
-    def full_suite(cls, jobs: int = 0) -> DemoConfig:
+    def full_suite(cls, jobs: int = 0, engine: EngineConfig | None = None) -> DemoConfig:
         """The ``--full`` demo: the standard market and the complete validation suite."""
-        return cls(full=True, jobs=jobs, start_day=70, horizon_days=None, event_days=None)
+        return cls(
+            full=True,
+            jobs=jobs,
+            start_day=70,
+            horizon_days=None,
+            event_days=None,
+            engine=engine or EngineConfig(),
+        )
 
     def sim_config(self) -> SimConfig:
         base = SimConfig()
@@ -109,6 +118,7 @@ class DemoConfig:
             bootstrap_reps=self.bootstrap_reps,
             issuers=self.issuers,
             horizon_days=self.horizon_days,
+            engine=self.engine,
         )
 
 
@@ -139,12 +149,12 @@ def _stress_stage(c: DemoConfig, bt: BacktestConfig) -> tuple[dict[str, pd.DataF
     return st, time.perf_counter() - t0
 
 
-def _value_stage(data_dir: Path, asof: Any) -> ValueComputation:
+def _value_stage(data_dir: Path, asof: Any, base: EngineConfig) -> ValueComputation:
     """Value the last date, build the fan charts and check one quote (runs in a worker process,
     from the files on disk, while the backtest runs)."""
     market, _ = load_market_data(data_dir)
     fair, _ = read_truth(data_dir)
-    return compute_value(market, asof, fair=fair, quote_fn=_quote_fn(asof))
+    return compute_value(market, asof, fair=fair, quote_fn=_quote_fn(asof), base=base)
 
 
 def _write_tables(out: Path, tables: dict[str, pd.DataFrame]) -> None:
@@ -244,7 +254,11 @@ def run_demo(
     t0 = time.perf_counter()
     if c.full:
         full_cfg = dataclasses.replace(
-            BacktestConfig(), issuers=c.issuers, horizon_days=c.horizon_days, start_day=c.start_day
+            BacktestConfig(),
+            issuers=c.issuers,
+            horizon_days=c.horizon_days,
+            start_day=c.start_day,
+            engine=c.engine,
         )
         _, results = run_backtest(out / "backtest", full_cfg, jobs=c.jobs or (os.cpu_count() or 1))
         by_key = {r["key"]: r for r in results}
@@ -261,7 +275,7 @@ def run_demo(
         # is timed on its own. Each worker reads only its own inputs, so the results equal a
         # sequential run.
         pool = ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn"))
-        value_future = pool.submit(_value_stage, data_dir, asof)
+        value_future = pool.submit(_value_stage, data_dir, asof, c.engine)
         future = pool.submit(_stress_stage, c, bt) if c.stress else None
         tables = _walk(market, data_dir, c.methods, bt)
         _write_tables(out / "backtest", tables)
@@ -312,6 +326,7 @@ def run_demo(
         started_at=t_start,
         computed=computed,
         computed_label=" (parallel)",
+        base=c.engine,
     )
     for name, sec in res.stages[len(stages) :]:
         say(f"stage {name}: {sec:.1f} s")

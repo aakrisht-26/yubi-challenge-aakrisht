@@ -9,7 +9,18 @@ from pathlib import Path
 import ivengine
 
 SRC = Path(ivengine.__file__).resolve().parent
-ENGINE_SIDE = ("bondmath", "curves", "data", "models", "uncertainty", "engine")
+ENGINE_SIDE = (
+    "bondmath",
+    "curves",
+    "data",
+    "models",
+    "uncertainty",
+    "engine",
+    "config",
+    "flags",
+    "overrides",
+    "explain",
+)
 TRUTH_ALLOWED = ("sim", "backtest")
 TRUTH_NAMES = {"truth", "fair_values.csv", "curve_params.csv", "events.csv"}
 
