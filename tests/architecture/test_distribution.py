@@ -128,3 +128,13 @@ def test_dev_container_uses_the_runtime_base_images_and_the_ci_uv_version() -> N
         cfg["customizations"]["vscode"]["extensions"]
     )
     assert "devcontainer" in jobs(WORKFLOWS / "ci.yml")
+
+
+def test_readme_pulls_the_published_image_only_by_one_digest() -> None:
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    refs = re.findall(r"ghcr\.io/aakrisht-26/yubi-ive[^\s`\"']*", text)
+    pulls = [r for r in refs if "@" in r or ":" in r.split("/")[-1]]
+    assert pulls, "README has no pull command for the published image"
+    for ref in pulls:
+        assert re.fullmatch(r"ghcr\.io/aakrisht-26/yubi-ive@sha256:[0-9a-f]{64}", ref), ref
+    assert len(set(pulls)) == 1
