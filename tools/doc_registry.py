@@ -6,7 +6,8 @@ key, the file and row it came from (for the audit table of a change). Inputs:
 - the backtest directory (``ivengine backtest --out``),
 - ``bench.json`` (``ivengine bench --out``),
 - the generalization directory (``ivengine generalize --out``),
-- ``tools/ci_runs.json``: CI wall-clock times read from the docker-e2e job logs.
+- ``tools/ci_runs.json``: CI wall-clock times read from the docker-e2e job logs, and the combined
+  line coverage read from the coverage job log.
 """
 
 from __future__ import annotations
@@ -83,6 +84,18 @@ def _backtest(reg: Registry, bt: Path) -> None:
         reg.put(f"gcov_baseline_{g}", fx(row["coverage"], 3), where + ", coverage")
         reg.put(f"gboot_baseline_{g}", iv(row["boot_lo"], row["boot_hi"]), where + ", boot")
         reg.put(f"gn_baseline_{g}", str(int(row["n"])), where + ", n")
+    ill = "illiquid (>60 and never)"
+    sel = (
+        (cov["scenario"] == "baseline")
+        & (cov["dimension"] == "staleness")
+        & (cov["group"] == ill)
+        & (cov["level"] == 0.9)
+    )
+    row = cov[sel].iloc[0]
+    where = f"{base}, scenario=baseline, dimension=staleness, group={ill}, level=0.9"
+    reg.put("gcov_baseline_illiquid", fx(row["coverage"], 3), where + ", coverage")
+    reg.put("gboot_baseline_illiquid", iv(row["boot_lo"], row["boot_hi"]), where + ", boot")
+    reg.put("gn_baseline_illiquid", str(int(row["n"])), where + ", n")
 
     sc_df = pd.read_csv(bt / "scenarios.csv")
     reg.put("n_scenarios", str(len(sc_df)), "scenarios.csv: number of rows")
@@ -316,6 +329,12 @@ def _ci(reg: Registry, ci: Path) -> None:
     ids = [str(r["run_id"]) for r in runs]
     reg.put("ci_run_ids", ", ".join(ids[:-1]) + " and " + ids[-1] if len(ids) > 1 else ids[0], src)
     reg.put("ci_commit", str(runs[0]["commit"]), src)
+    cov: dict[str, Any] = json.loads(ci.read_text(encoding="utf-8"))["coverage"]
+    reg.put(
+        "ci_coverage",
+        str(int(cov["total_percent"])),
+        f"{ci.name}: combined coverage (TOTAL line) of run {cov['run_id']}, commit {cov['commit']}",
+    )
 
 
 def build(
