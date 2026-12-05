@@ -1,5 +1,16 @@
 # IVE: Illiquid Valuation Engine
 
+Daily fair values for bonds that rarely trade, each with prediction intervals whose coverage is
+measured on hold-out trades.
+
+[![CI](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/ci.yml?query=branch%3Amain)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![Tests: 616](https://img.shields.io/badge/tests-616-brightgreen)
+![Coverage: 96%](https://img.shields.io/badge/coverage-96%25-brightgreen)
+
+![Fan charts in report.html](docs/images/report-fan-charts.png)
+
 IVE values fixed-rate bonds that trade rarely or not at all. For every live bond as of a date it
 estimates a fair yield, spread, clean and dirty price and risk measures from sparse trade prints,
 a daily risk-free curve and point-in-time issuer ratings. Each estimate comes with conformal
@@ -9,6 +20,38 @@ calibrated on hold-out predictions of bonds that did trade, so their coverage is
 assumed. Real Indian OTC trade data is not freely available, so the repository includes a seeded
 market simulator with ground truth for the demo, the backtest and the stress tests; the engine
 never sees that ground truth.
+
+## At a glance
+
+| measure | result |
+| --- | --- |
+| 90% interval coverage, baseline hold-outs | 0.904 (day-bootstrap 95% [0.892, 0.914], 4981 hold-outs) |
+| 90% coverage, illiquid bonds (last trade more than 60 business days before, or never traded) | 0.929 (day-bootstrap 95% [0.890, 0.963], 198 hold-outs) |
+| hold-out MAE, baseline | 6.73 bp, against 10.54 bp (last spread) and 20.35 bp (rating x tenor matrix); lower than last spread in all 8 scenarios, DM p <= 3e-04 |
+| QuantLib 1.44 parity | 3,400 generated bonds: schedules exact, clean price within 1e-9 per 100, yield within 1e-10 |
+| `make run` (cold build plus demo) | 56.0 to 63.4 s on GitHub runners (limit 3 minutes) |
+| unseen market variants | 13 variants, 3 new seeds each: 90% coverage 0.889 to 0.906 per variant |
+| tests | 616, combined line coverage 96% in CI |
+
+Coverage and MAE are hold-out figures on business days 70 to 259 of the simulated baseline market
+(seed 20261206); the variants use seeds never seen in development. Every table is in
+[docs/validation.md](docs/validation.md) and [docs/generalization.md](docs/generalization.md).
+The design choices behind them are recorded in [docs/adr/](docs/adr/README.md).
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Evaluating your own data](#evaluating-your-own-data)
+- [Architecture](#architecture)
+- [Repository layout](#repository-layout)
+- [Headline results](#headline-results)
+- [Regenerating the numbers](#regenerating-the-numbers)
+- [Testing](#testing)
+- [Reproducibility](#reproducibility)
+- [Supply-chain checks](#supply-chain-checks)
+- [Documentation and known limitations](#documentation-and-known-limitations)
+- [Decision records](#decision-records)
+- [License](#license)
 
 ## Quick start
 
@@ -66,9 +109,7 @@ docker run --rm -v "${PWD}\out:/app/out" yubi-ive:local
 ```
 
 Open `out/report.html` (one offline file). Without Docker: `uv sync --frozen` then
-`uv run ivengine demo`.
-
-![Fan charts in report.html](docs/images/report-fan-charts.png)
+`uv run ivengine demo`. The image at the top of this page is the report's fan-chart section.
 
 ## Evaluating your own data
 
@@ -189,8 +230,10 @@ formulas in [docs/methodology.md](docs/methodology.md).
                     config, bench
       config.py     every methodological setting, with documented defaults
     tests/          unit, invariants, edge, adversarial, parity, architecture
-    tools/          render_docs.py: writes the numbers of the docs from the output files
-    docs/           methodology, validation, outputs, data contract, conventions, architecture
+    tools/          render_docs.py: writes the numbers of the docs from the output files;
+                    audit_summary.py: the supply-chain job summary
+    docs/           methodology, validation, outputs, data contract, conventions, architecture,
+                    generalization; docs/adr/ holds the decision records
 
 ## Headline results
 
@@ -308,8 +351,14 @@ come from the docker-e2e job logs and are recorded in `tools/ci_runs.json`.
     uv run pytest -q -m slow           # backtest, bench, demo, long properties (two CI jobs)
     uv run pytest tests/parity -q      # QuantLib 1.44 parity
 
-611 tests: unit (447), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
-and architecture (13). CI combines coverage from the three test jobs and fails under 95%.
+616 tests: unit (450), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
+and architecture (15). CI combines coverage from the three test jobs and fails under 95%.
+
+The same quality gates can run before every commit: `.pre-commit-config.yaml` defines local hooks
+only (`ruff check`, `ruff format --check` and `mypy src`, each through `uv run --frozen`), so no
+hook code is downloaded from another repository. pre-commit itself is not a project dependency;
+with it installed, `pre-commit install` enables the hooks and `pre-commit run --all-files` runs
+them once.
 
 Invariants proven by tests:
 
@@ -355,6 +404,23 @@ Invariants proven by tests:
   `numpy.random.Generator` objects; no global random state. The backtest's `metrics.json` and
   CSV files are byte-identical across runs and across `--jobs`.
 
+## Supply-chain checks
+
+The CI job `supply-chain` runs on every push and pull request:
+
+- `uv export --frozen` writes the locked runtime dependencies (what the image ships) and the full
+  locked set (runtime plus development tools) as requirements files with hashes.
+- pip-audit 2.10.1, pinned, checks both files against the PyPI vulnerability service, without
+  installing or resolving anything (`--require-hashes --disable-pip`).
+- `uv export --format cyclonedx1.5` writes a CycloneDX 1.5 SBOM of each set (the format is marked
+  experimental in uv 0.11). The SBOMs and the audit reports are uploaded as the `supply-chain`
+  artifact, and the findings are written to the job summary.
+
+The job reports and never fails the build. An advisory published after a commit would otherwise
+turn that unchanged commit red, and the remedy, raising a pin, changes `uv.lock` and has to pass
+the normal gates and the validation runs like any other change rather than happen inside CI. The
+pins stay exact for reproducibility; advisories are reviewed by hand from the job summary.
+
 ## Documentation and known limitations
 
 - [docs/methodology.md](docs/methodology.md): every formula and setting.
@@ -365,7 +431,9 @@ Invariants proven by tests:
 - [docs/outputs.md](docs/outputs.md): commands, exit codes, output columns, report sections.
 - [docs/data-contract.md](docs/data-contract.md): the four input files.
 - [docs/conventions.md](docs/conventions.md): day counts, schedules, yield conventions.
+- [docs/adr/](docs/adr/README.md): decision records for the main design choices.
 - [SUBMISSION.md](SUBMISSION.md): the challenge write-up.
+- [CHANGELOG.md](CHANGELOG.md): release history.
 
 Known limitations (measured; details in docs/methodology.md):
 
@@ -392,3 +460,14 @@ Known limitations (measured; details in docs/methodology.md):
 - The data is synthetic; the engine has not been run on real Indian OTC prints. The
   generalization study varies the simulator's parameters, not its model.
 - Settlement is T+0 and coupons are unadjusted for holidays.
+
+## Decision records
+
+[docs/adr/](docs/adr/README.md) holds one record per major design decision: its context, the
+decision, the alternatives considered and why each was rejected, the consequences including known
+limitations, and links to the evidence in docs/validation.md and docs/generalization.md. Release
+history is in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
