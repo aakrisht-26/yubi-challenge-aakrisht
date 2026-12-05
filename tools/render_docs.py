@@ -909,12 +909,12 @@ def generalization_blocks(gen: Path, before: Path | None = None) -> dict[str, st
             g = g.set_index("offset")
             cells = []
             for off in (0, 2, 5, 10, 20, 40):
-                if off in g.index:
+                if off in g.index and not np.isnan(g.loc[off, "fair_mae_bp"]):
                     x = g.loc[off]
                     cov = "" if np.isnan(x["fair_cov90"]) else f" ({x['fair_cov90']:.2f})"
                     cells.append(f"{x['fair_mae_bp']:.1f}{cov}")
                 else:
-                    cells.append("")
+                    cells.append("-")
             first_s = "none" if np.isnan(first) else f"{first:.0f}"
             rows.append([seed, date, issuer, f"{move:+.0f}", first_s, *cells])
         head = [

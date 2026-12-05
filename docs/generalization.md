@@ -211,12 +211,13 @@ Flags per 1,000 live hier valuations (bond-days). Flags not listed did not occur
 Each row follows one issuer move of the `issuer_repricing` variant: the business days from the
 event to the issuer's first trade, then the mean absolute error (bp) of the issuer's live hier
 valuations against the simulator's true spread on the event day and 2 to 40 business days later,
-with the share of those valuations whose 90% interval contains the true spread in brackets.
+with the share of those valuations whose 90% interval contains the true spread in brackets. A
+dash marks a day before the evaluation starts (business day 70; the first event is on day 60).
 
 <!-- BEGIN GENERATED: repricing_events -->
 | seed | event day | issuer | move bp | first trade (bd) | +0 | +2 | +5 | +10 | +20 | +40 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 31001 | 2025-03-26 | ISS038 | +150 | 14 | nan | nan | nan | 160.4 (0.00) | 164.3 (0.00) | 8.7 (1.00) |
+| 31001 | 2025-03-26 | ISS038 | +150 | 14 | - | - | - | 160.4 (0.00) | 164.3 (0.00) | 8.7 (1.00) |
 | 31001 | 2025-06-18 | ISS089 | +250 | 11 | 228.6 (0.00) | 226.8 (0.00) | 231.6 (0.00) | 237.0 (0.00) | 233.4 (0.00) | 239.5 (0.00) |
 | 31001 | 2025-07-30 | ISS016 | +80 | 15 | 77.3 (0.00) | 75.3 (0.00) | 64.2 (0.00) | 68.4 (0.00) | 58.7 (0.00) | 41.7 (0.00) |
 | 31001 | 2025-09-10 | ISS068 | -60 | 1 | 64.0 (0.00) | 35.8 (0.00) | 10.4 (1.00) | 25.8 (0.40) | 32.6 (0.20) | 18.7 (0.80) |
@@ -226,7 +227,7 @@ with the share of those valuations whose 90% interval contains the true spread i
 | 31002 | 2025-07-30 | ISS026 | +80 | 23 | 73.0 (0.00) | 74.5 (0.00) | 69.3 (0.00) | 78.8 (0.00) | 73.8 (0.00) | 36.2 (0.25) |
 | 31002 | 2025-09-10 | ISS089 | -60 | 3 | 43.2 (0.00) | 45.3 (0.50) | 17.7 (1.00) | 25.4 (0.50) | 28.4 (1.00) | 34.7 (0.00) |
 | 31002 | 2025-10-22 | ISS097 | +120 | 15 | 121.4 (0.00) | 128.2 (0.00) | 129.6 (0.00) | 125.2 (0.00) | 3.6 (1.00) | 7.5 (1.00) |
-| 31003 | 2025-03-26 | ISS080 | +150 | 9 | nan | nan | nan | 146.6 (0.00) | 4.7 (1.00) | 9.8 (1.00) |
+| 31003 | 2025-03-26 | ISS080 | +150 | 9 | - | - | - | 146.6 (0.00) | 4.7 (1.00) | 9.8 (1.00) |
 | 31003 | 2025-05-07 | ISS108 | -100 | 3 | 98.7 (0.00) | 92.2 (0.00) | 93.7 (0.00) | 85.5 (0.00) | 75.4 (0.00) | 64.3 (0.00) |
 | 31003 | 2025-06-18 | ISS033 | +250 | 2 | 266.8 (0.00) | 6.8 (1.00) | 8.3 (1.00) | 15.8 (1.00) | 30.8 (0.00) | 28.9 (0.00) |
 | 31003 | 2025-07-30 | ISS095 | +80 | 0 | 83.6 (0.00) | 5.0 (1.00) | 9.2 (1.00) | 5.4 (1.00) | 17.3 (0.75) | 12.8 (1.00) |
