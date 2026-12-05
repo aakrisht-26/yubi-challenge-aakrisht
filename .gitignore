@@ -32,3 +32,6 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# CI supply-chain reports (job supply-chain)
+supply-chain/
