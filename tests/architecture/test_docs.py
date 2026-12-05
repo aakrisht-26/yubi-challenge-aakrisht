@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SUBMISSION = ROOT / "SUBMISSION.md"
 README = ROOT / "README.md"
+CHANGELOG = ROOT / "CHANGELOG.md"
+ADR_DIR = ROOT / "docs" / "adr"
 MAX_WORDS = 800
 """The PDF's limit. It does not say how words are counted, so SUBMISSION.md keeps a margin under
 both counts below."""
@@ -76,7 +78,7 @@ def test_submission_has_the_eight_sections_in_template_order() -> None:
 
 
 def test_docs_use_no_em_or_en_dashes() -> None:
-    files = [README, SUBMISSION, *sorted((ROOT / "docs").glob("*.md"))]
+    files = [README, SUBMISSION, CHANGELOG, *sorted((ROOT / "docs").rglob("*.md"))]
     for f in files:
         text = f.read_text(encoding="utf-8")
         assert all(chr(c) not in text for c in (0x2014, 0x2013)), f.name
@@ -88,3 +90,62 @@ def test_readme_relative_links_exist() -> None:
         if "://" in target:
             continue
         assert (ROOT / target).exists(), target
+
+
+def github_anchors(path: Path) -> set[str]:
+    """Heading anchors as GitHub generates them: lower case, every character other than a letter,
+    digit, underscore, hyphen or space removed, spaces turned into hyphens, and -1, -2, ... appended
+    to repeats. Headings inside fenced code blocks are skipped."""
+    anchors: set[str] = set()
+    seen: dict[str, int] = {}
+    fenced = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+            continue
+        m = re.match(r"^#{1,6} (.+?)\s*#*\s*$", line)
+        if fenced or m is None:
+            continue
+        slug = re.sub(r"[^\w\- ]", "", m.group(1).lower()).replace(" ", "-")
+        n = seen.get(slug, 0)
+        seen[slug] = n + 1
+        anchors.add(slug if n == 0 else f"{slug}-{n}")
+    return anchors
+
+
+def test_links_in_readme_changelog_and_decision_records_resolve_to_files_and_headings() -> None:
+    files = [README, CHANGELOG, *sorted(ADR_DIR.glob("*.md"))]
+    checked = 0
+    for f in files:
+        text = f.read_text(encoding="utf-8")
+        for target in re.findall(r"\]\(([^)\s]+)\)", text):
+            if "://" in target:
+                continue
+            path_part, _, anchor = target.partition("#")
+            dest = (f.parent / path_part).resolve() if path_part else f
+            assert dest.exists(), f"{f.name}: {target}"
+            if anchor:
+                assert dest.suffix == ".md", f"{f.name}: {target}"
+                assert anchor in github_anchors(dest), f"{f.name}: {target}"
+            checked += 1
+    assert checked > 50
+
+
+def test_every_decision_record_has_the_required_sections_and_is_indexed() -> None:
+    index = (ADR_DIR / "README.md").read_text(encoding="utf-8")
+    records = sorted(ADR_DIR.glob("[0-9][0-9][0-9][0-9]-*.md"))
+    assert len(records) >= 9
+    for i, record in enumerate(records, start=1):
+        assert record.name.startswith(f"{i:04d}-"), record.name
+        text = record.read_text(encoding="utf-8")
+        assert text.startswith(f"# {i}. "), record.name
+        assert re.search(r"^- Status: (accepted|superseded|deprecated|proposed)", text, re.M)
+        headings = re.findall(r"^## (.+)$", text, flags=re.MULTILINE)
+        assert headings == [
+            "Context",
+            "Decision",
+            "Alternatives considered",
+            "Consequences",
+            "Evidence",
+        ], record.name
+        assert f"]({record.name})" in index, record.name
