@@ -29,6 +29,7 @@ supported are empty (NaN) and the `flags` column says why.
 | `value --data DIR --asof DATE [--method hier] [--levels 0.5,0.9] --out DIR` | values every live bond; writes the files below |
 | `check-quote --data DIR --asof DATE --isin X --price P` | conformal p-value, verdict and the bond's 90% clean-price range |
 | `explain --data DIR --asof DATE --isin X [--json]` | the full decomposition of one bond's hier valuation (below) |
+| `serve --data DIR [--host H] [--port P]` | the REST service over the same engine (section REST service below) |
 | `demo [--full] [--out DIR] [--jobs N]` | the end-to-end demo on simulated data (stages below) |
 | `config show [--json]` | every engine setting with its value; settings changed by `--set` are marked with their default |
 | `generalize [--jobs N] [--variants a,b]` | the generalization study of docs/generalization.md |
@@ -164,6 +165,44 @@ diagnostics count rejected or pending outliers (`outliers_stage_b`) and confirme
 
 The structure is also defined in `src/ivengine/report/schema.py`; a test checks every output
 against it.
+
+## REST service
+
+`ivengine serve --data DIR [--host 127.0.0.1] [--port 8000] [--set KEY=VALUE]` serves the engine
+over HTTP (`src/ivengine/service.py`, FastAPI). The data is loaded and validated once at startup
+(exit 3 if it fails the contract, as for the other commands) and never written. Each request uses
+only records dated on or before its as-of date and runs the same functions as the CLI. Requests
+that run the engine are serialized by a lock, because the engine's daily-fit caches are shared
+across requests. The OpenAPI schema is at `/openapi.json` and the interactive documentation at
+`/docs`.
+
+| endpoint | request | response |
+| --- | --- | --- |
+| `GET /health` | none | `status` ("ok"), `version`, `bonds`, `trades` (clean, after quarantine), `quarantined_rows`, `first_quote_date`, `last_quote_date` |
+| `GET /bonds` | none | `count`, `bonds`: the columns of bonds.csv per bond, sorted by ISIN |
+| `POST /value` | `asof` (date), `isins` (optional, non-empty list), `levels` (optional; decimals or percentages, 90% always added) | `asof`, `method` ("hier"), `levels`, `count`, `valuations` |
+| `GET /explain/{isin}` | query `asof` | the JSON of `ivengine explain --json` |
+| `POST /check-quote` | `asof`, `isin`, `price` (clean, per 100, finite and positive) | the quote check below |
+
+**valuations.** Each item has the columns of valuations.csv above, with the same names and units,
+except that the per-level columns are grouped: `intervals` is a list with one object per level,
+`{"level", "spread_lo", "spread_hi", "yield_lo", "yield_hi", "price_lo", "price_hi",
+"alpha_eff"}`, which are the `<column>_<L>` values of the CSV. `flags` is a list instead of a
+`|`-separated string. Without `isins` every live bond is returned in the order of valuations.csv;
+with `isins` the bonds come in the requested order.
+
+**Quote check** (also `summary.json` `quote_check` in the demo): `isin`, `asof`, `clean_price`,
+`quote_spread`, `model_spread`, `model_clean_price`, `price_lo_90`, `price_hi_90`, `sigma_hat`,
+`score`, `p_value`, `calib_group`, `calib_n`, `verdict` ("consistent", "suspicious" or
+"unavailable"; methodology.md 13.7).
+
+**Missing values and errors.** A number the engine cannot support (NaN in the CSV) is `null`, and
+`flags` says why. Errors are JSON with a `detail` field:
+
+| status | when |
+| --- | --- |
+| 404 | an ISIN that is not in bonds.csv |
+| 422 | a malformed body or date, an unknown field, an empty `isins` or `levels`, a level outside (0, 1) or 100%, a price that is not a finite positive number, or a bond that is not alive on the date (issue to maturity) |
 
 ## report.html sections
 

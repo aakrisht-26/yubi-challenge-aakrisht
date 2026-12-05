@@ -18,6 +18,8 @@ flowchart BT
     engine["engine.py"] --> models
     engine --> uncertainty
     explain["explain.py"] --> engine
+    service["service.py (REST)"] --> explain
+    service --> report
     overrides["overrides.py"] --> config
     sim["sim"] --> data
     backtest["backtest"] --> engine
@@ -28,6 +30,7 @@ flowchart BT
     cli["cli.py"] --> report
     cli --> bench
     cli --> explain
+    cli --> service
     cli --> overrides
 ```
 
@@ -44,7 +47,9 @@ behind `ivengine explain`). Its rules:
 
 Above the engine: `backtest` evaluates the engine against the simulator (including the
 generalization study, `backtest/generalization.py`), `report` writes output files and runs the
-demo, `bench` measures latency, and `cli.py` exposes all of them.
+demo, `bench` measures latency, `service.py` serves `value`, `explain` and the quote check over
+HTTP (FastAPI; requests that run the engine are serialized by a lock because the caches below are
+shared), and `cli.py` exposes all of them.
 `tests/architecture/test_docs.py` checks the SUBMISSION.md template and word limit.
 
 ## Data flow of one valuation

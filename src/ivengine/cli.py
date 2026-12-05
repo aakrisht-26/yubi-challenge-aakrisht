@@ -65,6 +65,14 @@ SUBCOMMANDS: dict[str, tuple[str, str]] = {
         "bond residual, point estimate, every variance term of sigma_hat, the stress factor,\n"
         "the calibration set, the quantile and interval per level, the grade and the flags",
     ),
+    "serve": (
+        "Serve valuations over HTTP: a REST API with OpenAPI docs at /docs.",
+        f"examples:\n  ivengine serve --data {FIXTURE_HINT}\n"
+        "  ivengine serve --data /data --host 0.0.0.0 --port 8000   # inside a container\n\n"
+        "endpoints: GET /health, GET /bonds, POST /value, GET /explain/{isin}?asof=DATE,\n"
+        "POST /check-quote (docs/outputs.md, REST service). The data is loaded once and only "
+        "read.",
+    ),
     "demo": (
         "Run the end-to-end demo on simulated sample data (one command).",
         "examples:\n  ivengine demo                 # about a minute\n"
@@ -151,6 +159,12 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--asof", required=True, help="valuation date, YYYY-MM-DD")
     ex.add_argument("--isin", required=True, help="bond ISIN")
     ex.add_argument("--json", action="store_true", help="print JSON instead of text")
+    sv = p["serve"]
+    sv.add_argument("--data", type=Path, required=True, help="input directory (read only)")
+    sv.add_argument(
+        "--host", default="127.0.0.1", help="interface to bind (default 127.0.0.1, local only)"
+    )
+    sv.add_argument("--port", type=int, default=8000, help="TCP port (default 8000)")
     d = p["demo"]
     d.add_argument("--full", action="store_true", help="run the complete validation suite")
     d.add_argument("--out", type=Path, default=DEFAULT_OUT, help="output directory (default out)")
@@ -181,7 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     bt.add_argument("--seeds", type=int, default=None, help="number of robustness seeds (1-5)")
     bt.add_argument("--start-day", type=int, default=None, help="first evaluation business day")
     bt.add_argument("--no-ablations", action="store_true", help="skip the ablation variants")
-    for name in ("value", "check-quote", "explain", "demo", "backtest", "config"):
+    for name in ("value", "check-quote", "explain", "serve", "demo", "backtest", "config"):
         p[name].add_argument(
             "--set",
             dest="overrides",
@@ -359,6 +373,22 @@ def _cmd_explain(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_serve(args: argparse.Namespace) -> int:
+    if not 0 < args.port < 65536:
+        raise UsageError(f"--port {args.port} is not a TCP port (1 to 65535)")
+    base = _engine(args)
+    if not args.data.is_dir():
+        raise UsageError(f"--data {str(args.data)!r} is not a directory")
+    import uvicorn
+
+    from ivengine.service import create_app
+
+    app = create_app(args.data, base)
+    print(f"ivengine serve: {args.data} loaded; docs at http://{args.host}:{args.port}/docs")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    return EXIT_OK
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
     from ivengine.report.demo import DemoConfig, format_summary, run_demo
 
@@ -525,6 +555,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "value": _cmd_value,
     "check-quote": _cmd_check_quote,
     "explain": _cmd_explain,
+    "serve": _cmd_serve,
     "demo": _cmd_demo,
     "simulate": _cmd_simulate,
     "backtest": _cmd_backtest,

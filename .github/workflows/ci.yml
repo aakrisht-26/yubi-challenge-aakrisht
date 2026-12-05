@@ -15,7 +15,7 @@ env:
   UV_VERSION: "0.11.26"
   E2E_LIMIT_SECONDS: "150"
   DEMO_LIMIT_SECONDS: "90"
-  IMAGE_LIMIT_MB: "680"
+  IMAGE_LIMIT_MB: "500"
 
 jobs:
   quality:
@@ -262,3 +262,18 @@ jobs:
           set -e
           test "$code" -eq 2 || { echo "::error::expected exit 2 for a bad date, got $code"; exit 1; }
           echo "| evaluator path (value on the fixture, read-only mount) | ok |" >> "$GITHUB_STEP_SUMMARY"
+      - name: REST service on the fixture (read-only input)
+        run: |
+          docker run -d --name ive-serve -p 8000:8000             -v "$PWD/tests/fixtures/tiny_market:/data:ro" yubi-ive:local             serve --data /data --host 0.0.0.0 --port 8000
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8000/health > health.json && break
+            sleep 1
+          done
+          cat health.json
+          curl -sf -X POST http://localhost:8000/value -H 'content-type: application/json'             -d '{"asof": "2025-02-18", "isins": ["INE001A07011"]}' | head -c 400; echo
+          curl -sf -X POST http://localhost:8000/check-quote -H 'content-type: application/json'             -d '{"asof": "2025-02-18", "isin": "INE001A07011", "price": 101.10}'; echo
+          code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8000/explain/NOPE?asof=2025-02-18")
+          test "$code" -eq 404 || { echo "::error::expected 404 for an unknown ISIN, got $code"; exit 1; }
+          curl -sf http://localhost:8000/docs > /dev/null
+          docker rm -f ive-serve
+          echo "| REST service (health, value, check-quote, 404, /docs) | ok |" >> "$GITHUB_STEP_SUMMARY"

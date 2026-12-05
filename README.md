@@ -6,8 +6,8 @@ measured on hold-out trades.
 [![CI](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/ci.yml?query=branch%3Amain)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![Tests: 616](https://img.shields.io/badge/tests-616-brightgreen)
-![Coverage: 96%](https://img.shields.io/badge/coverage-96%25-brightgreen)
+![Tests: 653](https://img.shields.io/badge/tests-653-brightgreen)
+![Coverage: 97%](https://img.shields.io/badge/coverage-97%25-brightgreen)
 
 ![Fan charts in report.html](docs/images/report-fan-charts.png)
 
@@ -29,9 +29,9 @@ never sees that ground truth.
 | 90% coverage, illiquid bonds (last trade more than 60 business days before, or never traded) | 0.929 (day-bootstrap 95% [0.890, 0.963], 198 hold-outs) |
 | hold-out MAE, baseline | 6.73 bp, against 10.54 bp (last spread) and 20.35 bp (rating x tenor matrix); lower than last spread in all 8 scenarios, DM p <= 3e-04 |
 | QuantLib 1.44 parity | 3,400 generated bonds: schedules exact, clean price within 1e-9 per 100, yield within 1e-10 |
-| `make run` (cold build plus demo) | 56.0 to 63.4 s on GitHub runners (limit 3 minutes) |
+| `make run` (cold build plus demo) | 25.7 to 35.7 s on GitHub runners (limit 3 minutes) |
 | unseen market variants | 13 variants, 3 new seeds each: 90% coverage 0.889 to 0.906 per variant |
-| tests | 616, combined line coverage 96% in CI |
+| tests | 653, combined line coverage 97% in CI |
 
 Coverage and MAE are hold-out figures on business days 70 to 259 of the simulated baseline market
 (seed 20261206); the variants use seeds never seen in development. Every table is in
@@ -42,6 +42,7 @@ The design choices behind them are recorded in [docs/adr/](docs/adr/README.md).
 
 - [Quick start](#quick-start)
 - [Evaluating your own data](#evaluating-your-own-data)
+- [Run as a service](#run-as-a-service)
 - [Architecture](#architecture)
 - [Repository layout](#repository-layout)
 - [Headline results](#headline-results)
@@ -78,8 +79,8 @@ below come from that suite.
 
 Runtime on GitHub `ubuntu-24.04` runners, from a cold Docker state (images removed and the build
 cache pruned, so the base images, the uv image and every wheel are downloaded): `make run` took
-56.0 to 63.4 s and the demo itself 25.1 to 38.5 s
-over 2 CI runs of commit d4c9a97 (runs 47554203899 and 47554209650; limit in the PDF: 3
+25.7 to 35.7 s and the demo itself 13.1 to 20.7 s
+over 2 CI runs of commit 2bdce8d (runs 47573515147 and 47573519575; limit in the PDF: 3
 minutes). These times assume a data-centre network. Most of a cold build is downloading, so on a
 slow connection the download dominates: on a residential link of about 70 KB/s a local cold build
 took 1361 s, of which 287 s pulling the uv image and 873 s downloading wheels. Pulling the two base
@@ -174,6 +175,49 @@ with `--set section.field=value` (repeatable, on `value`, `check-quote`, `explai
 `backtest`); `ivengine config show` lists every setting, and unknown or mistyped keys stop the
 command with exit 2. The changed settings are recorded in `summary.json`.
 
+## Run as a service
+
+`ivengine serve --data DIR` serves the same engine over HTTP (FastAPI). The data directory is
+loaded and validated once at startup and only read; every request values it as of its own date,
+using only records dated on or before that date, through the same code as the CLI, so the
+numbers are identical. Interactive OpenAPI documentation is at `/docs`.
+
+| endpoint | what it returns |
+| --- | --- |
+| `GET /health` | status, version, bonds, clean trades, quarantined rows, first and last quote date |
+| `GET /bonds` | the static data of every bond (bonds.csv) |
+| `POST /value` | `{"asof": "2025-12-30", "isins": [...], "levels": [...]}` (`isins` and `levels` optional): one valuation per bond with the columns of valuations.csv, the per-level intervals in `intervals` |
+| `GET /explain/{isin}?asof=2025-12-30` | the decomposition of `ivengine explain --json` |
+| `POST /check-quote` | `{"asof": "2025-12-30", "isin": "...", "price": 95.07}`: the conformal p-value and verdict of `ivengine check-quote` |
+
+A malformed body or date, a level outside (0, 1) and a non-positive price give 422 with the
+field and the reason; an ISIN that is not in bonds.csv gives 404; a bond that is not alive on the
+date gives 422. Numbers the engine cannot support are `null` and the `flags` field says why.
+Requests that run the engine are served one at a time, because its daily-fit caches are shared.
+Field-by-field description: [docs/outputs.md](docs/outputs.md#rest-service).
+
+In the container, with the data mounted read-only (Windows PowerShell):
+
+```powershell
+docker build -t yubi-ive:local .
+docker run --rm -p 8000:8000 -v "C:\path\to\data:/data:ro" yubi-ive:local serve --data /data --host 0.0.0.0 --port 8000
+Invoke-RestMethod http://localhost:8000/health
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/value -ContentType "application/json" -Body '{"asof": "2025-06-30", "isins": ["INE001A07011"]}'
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/check-quote -ContentType "application/json" -Body '{"asof": "2025-06-30", "isin": "INE001A07011", "price": 101.10}'
+```
+
+POSIX shell:
+
+    docker run --rm -p 8000:8000 -v /path/to/data:/data:ro yubi-ive:local serve --data /data --host 0.0.0.0
+    curl -s http://localhost:8000/health
+    curl -s -X POST http://localhost:8000/value -H 'content-type: application/json' \
+      -d '{"asof": "2025-06-30", "isins": ["INE001A07011"]}'
+
+Then open http://localhost:8000/docs. Without Docker: `uv run ivengine serve --data DIR`
+(default host 127.0.0.1, port 8000). `--host 0.0.0.0` is needed inside a container so that the
+published port reaches the server; outside a container keep the default, which accepts local
+connections only.
+
 ## Architecture
 
 Valuation pipeline (one call to `engine.value(asof, market)`):
@@ -220,14 +264,15 @@ formulas in [docs/methodology.md](docs/methodology.md).
       uncertainty/  conformal quantiles, calibration ladder, ACI, volatility filter, intervals
       engine.py     value(), holdout() and check_quote(): the public valuation API
       explain.py    the decomposition of one valuation (ivengine explain)
+      service.py    the REST service (ivengine serve, FastAPI)
       overrides.py  --set parsing and validation against EngineConfig
       backtest/     walk-forward evaluation, metrics, statistical tests, scenarios, the
                     generalization study (reads ground truth)
       sim/          seeded synthetic market with ground truth (never imported by the engine side)
       report/       output files, inline-SVG charts, report.html, the demo pipeline
       bench/        latency and throughput benchmarks, environment record
-      cli.py        validate, value, check-quote, explain, demo, simulate, backtest, generalize,
-                    config, bench
+      cli.py        validate, value, check-quote, explain, serve, demo, simulate, backtest,
+                    generalize, config, bench
       config.py     every methodological setting, with documented defaults
     tests/          unit, invariants, edge, adversarial, parity, architecture
     tools/          render_docs.py: writes the numbers of the docs from the output files;
@@ -351,7 +396,7 @@ come from the docker-e2e job logs and are recorded in `tools/ci_runs.json`.
     uv run pytest -q -m slow           # backtest, bench, demo, long properties (two CI jobs)
     uv run pytest tests/parity -q      # QuantLib 1.44 parity
 
-616 tests: unit (450), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
+653 tests: unit (487), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
 and architecture (15). CI combines coverage from the three test jobs and fails under 95%.
 
 The same quality gates can run before every commit: `.pre-commit-config.yaml` defines local hooks
