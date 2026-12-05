@@ -1,0 +1,11 @@
+{
+  "note": "docker-e2e wall-clock seconds from the CI logs ('make run wall-clock' and 'demo container run'); replace with the runs of the commit the docs describe, then re-render.",
+  "runs": [
+    {"run_id": 47504298048, "event": "pull_request", "commit": "57655fa", "make_run_seconds": 44.3, "demo_seconds": 16.8},
+    {"run_id": 47504294819, "event": "push", "commit": "57655fa", "make_run_seconds": 61.6, "demo_seconds": 36.3},
+    {"run_id": 47504967749, "event": "pull_request", "commit": "efa6f58", "make_run_seconds": 46.2, "demo_seconds": 18.5},
+    {"run_id": 47504964807, "event": "push", "commit": "efa6f58", "make_run_seconds": 47.6, "demo_seconds": 20.5},
+    {"run_id": 47505446779, "event": "pull_request", "commit": "aa62e66", "make_run_seconds": 60.4, "demo_seconds": 28.4},
+    {"run_id": 47505445021, "event": "push", "commit": "aa62e66", "make_run_seconds": 44.7, "demo_seconds": 17.2}
+  ]
+}

@@ -1,0 +1,47 @@
+**Submission Header:** Problem 2: Illiquid Asset Valuation & Uncertainty Calibration
+
+**Candidate Name:** Aakrisht Yadav
+
+**Institution & Roll Identifier:** Vellore Institute of Technology, Chennai | 23BDS1149
+
+**GitHub Repository Link:** https://github.com/aakrisht-26/yubi-challenge-aakrisht
+
+**Target Commit Hash:** TO_BE_SET_AT_FREEZE
+
+## 1. Problem Definition
+
+- **Understanding of the problem:** most Indian corporate bonds rarely trade, yet must be marked daily with a fair value and a range that holds the next traded spread with stated probability. Fair value is never observed, only sparse noisy prints, so calibration targets those.
+
+## 2. Solution Approach with usecase
+
+- **Use:** `value --asof` gives yield, spread, price, risk, 50 to 99% ranges, grade and flags per bond; `check-quote` gives a conformal p-value for a dealer quote; the lower 90% price bound sizes a collateral haircut.
+- **Trade-offs:** next-trade spread as target (observable, so coverage is testable); conformal over parametric intervals (finite-sample coverage); hierarchical model over a black box (inspectable); seeded simulator with ground truth (real OTC prints are unavailable).
+
+## 3. User Interface Design wherever applicable
+
+- CLI: `validate`, `value`, `check-quote`, `explain`, `demo`, `backtest`, `bench`; `--set` overrides settings.
+- `report.html` (offline): valuations, fan charts, calibration, coverage by staleness, event windows, quote check; plus CSV and JSON outputs.
+
+## 4. System Architecture & Technical Approach
+
+- **Formulation:** yield = risk-free curve + spread (effective annual); spread = surface (rating, sector, seniority, tenor, rolled by rating-band level indices) + shrunk issuer effect + decayed bond residual. Interval ŝ ± q·σ̂·m, q the ⌈(n+1)(1-α)⌉-th of n scores of the bond's staleness group: split conformal gives 1-α ≤ P(cover) ≤ 1-α+1/(n+1) under exchangeability. A stress factor m and adaptive conformal inference handle drift (long-run guarantee, Gibbs and Candes 2021, not per day).
+- **Algorithms:** padded cash-flow arrays price {{bm_100000_clean_price}} bonds/s; profiled Nelson-Siegel reduces the fit to a one-dimensional search over lambda; ridge plus PAV keeps spreads monotone in rating; outliers are rejected unless another print of the issuer corroborates them; daily fits are memoized.
+
+## 5. Invariants, Concurrency & Edge Conditions
+
+- **Invariants:** QuantLib parity on 3,400 bonds; price decreasing in yield; no lookahead; same output in any call order; nested intervals; exact transfer to price; NaN plus flag, never a fake bound.
+- **Concurrency:** isolated processes; byte-identical output for any `--jobs`; atomic writes.
+- **Edge cases:** fat fingers, issuer repricings without rating action, duplicates, no trades, weekends, defaults, single-bond markets, shocks, liquidity drought.
+
+## 6. Empirical Benchmarks & Performance Metrics
+
+- **Results** on a seeded synthetic market whose ground truth the engine never reads (hold-outs, days 70 to 259). Coverage at 50 / 90 / 99%: baseline {{cov_baseline_0.5}} / {{cov_baseline_0.9}} / {{cov_baseline_0.99}} (90% day-bootstrap {{boot_baseline_0.9}}), calm {{cov_calm_0.5}} / {{cov_calm_0.9}} / {{cov_calm_0.99}}; >60-day bonds {{gcov_baseline_>60}}, never-traded {{gcov_baseline_never}}. MAE hier vs last_spread: baseline {{mae_baseline}} vs {{cmp_baseline_last_spread_mae}} bp, calm {{mae_calm}} vs {{cmp_calm_last_spread_mae}} bp; hier wins all {{n_scenarios}} scenarios (DM p ≤ {{max_dm_p}}).
+- **Generalization:** {{gen_n_variants}} unseen variants, 3 new seeds each: 90% coverage {{gen_variant_cov_min}} to {{gen_variant_cov_max}} per variant, {{gen_seed_cov_min}} to {{gen_seed_cov_max}} per seed; hier best except issuer_repricing (MAE {{gen_rep_mae}} vs last_spread {{gen_rep_ls_mae}} bp).
+- **Latency** at {{eng_10000_live}} bonds: cold `value()` {{eng_10000_value_cold_p50}} s, warm p50 / p99 {{eng_10000_value_warm_p50}} / {{eng_10000_value_warm_p99}} ms, `holdout()` {{eng_10000_holdout_per_day_p50}} ms per day; laptop on mains power, {{env_cpu_model}}, Python {{env_python}}.
+
+## 7. Trade-Off Analysis & Scalability Limits
+
+- **Trade-offs:** rating bands cost a little accuracy when every rating moves alike; never-traded intervals are conservative; a repricing waits for the issuer's own prints, and moves of 100 bp or less stay {{rep_small_med_40}} bp off (median) after 40 days.
+- **10x scale:** time grows as n^{{scal_value_cold}} cold and n^{{scal_value_warm}} warm. Cash-flow construction runs at {{bm_100000_flow_build}} bonds/s against {{bm_100000_clean_price}} bonds/s pricing; hold-out history is {{eng_10000_history_share}}% of a cold start ({{eng_10000_history}} of {{eng_10000_value_cold_p50}} s). Remedy: cached vectorized schedules, persisted daily state, parallel fold refits.
+
+{{section8}}
