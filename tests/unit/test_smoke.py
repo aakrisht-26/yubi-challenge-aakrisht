@@ -26,7 +26,7 @@ COMMANDS = [
 
 def test_package_imports_and_exposes_version() -> None:
     assert isinstance(ivengine.__version__, str)
-    assert ivengine.__version__ == "0.1.0"
+    assert ivengine.__version__ == "1.1.0"
 
 
 def test_help_lists_every_command_and_the_exit_codes(capsys: pytest.CaptureFixture[str]) -> None:
