@@ -30,24 +30,40 @@ stage runs:
 
 `ivengine demo --full` runs the complete validation suite instead of stages 3 and 4: the
 standard 260-business-day market (about 425 bonds, rate shock on day 130, credit jump on day
-190), 7 scenarios, 5 seeds and the ablations, evaluated on business days 70 to 259. All results
+190), 8 scenarios, 5 seeds and the ablations, evaluated on business days 70 to 259. All results
 below come from that suite.
 
-Runtime on GitHub `ubuntu-24.04` runners, cold build included: `make run` took 44.3
-to 61.6 s and the demo itself 16.8 to 36.3 s over six CI runs of
-this demo (runs 47504294819, 47504298048, 47504964807, 47504967749, 47505445021 and
-47505446779; limit in the PDF: 3 minutes).
-Outputs stay inside the container unless you export
-them:
+Runtime on GitHub `ubuntu-24.04` runners, from a cold Docker state (images removed and the build
+cache pruned, so the base images, the uv image and every wheel are downloaded): `make run` took
+44.3 to 61.6 s and the demo itself 16.8 to 36.3 s
+over 6 CI runs of commit 57655fa (runs 47504298048, 47504294819, 47504967749, 47504964807, 47505446779 and 47505445021; limit in the PDF: 3
+minutes). These times assume a data-centre network. Most of a cold build is downloading, so on a
+slow connection the download dominates: on a residential link of about 70 KB/s a local cold build
+took 1361 s, of which 287 s pulling the uv image and 873 s downloading wheels. Pulling the two base
+images beforehand removes most of that (the digests are the ones in the Dockerfile):
+
+    docker pull python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+    docker pull ghcr.io/astral-sh/uv:0.11.26@sha256:3d868e555f8f1dbc324afa005066cd11e1053fc4743b9808ca8025283e65efa5
+
+Outputs stay inside the container unless you export them:
 
     make run-export        # writes everything to ./out on the host
 
-Without make:
+Without make (POSIX shell):
 
     docker build -t yubi-ive:local .
     docker run --rm yubi-ive:local                       # the demo
     mkdir -p out
     docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)/out:/app/out" yubi-ive:local
+
+Without make (Windows PowerShell; Docker Desktop maps file ownership, so no `--user`):
+
+```powershell
+docker build -t yubi-ive:local .
+docker run --rm yubi-ive:local
+New-Item -ItemType Directory -Force out | Out-Null
+docker run --rm -v "${PWD}\out:/app/out" yubi-ive:local
+```
 
 Open `out/report.html` (one offline file). Without Docker: `uv sync --frozen` then
 `uv run ivengine demo`.
@@ -70,6 +86,37 @@ Put `bonds.csv`, `rating_actions.csv`, `trades.csv` and `riskfree_quotes.csv` in
 
     docker run --rm -v /path/to/data:/data:ro yubi-ive:local \
       explain --data /data --asof 2025-06-30 --isin INE001A07011
+
+The same commands in Windows PowerShell (replace `C:\path\to\data` with your directory):
+
+```powershell
+docker run --rm -v "C:\path\to\data:/data:ro" yubi-ive:local validate --data /data
+New-Item -ItemType Directory -Force out | Out-Null
+docker run --rm -v "C:\path\to\data:/data:ro" -v "${PWD}\out:/app/out" yubi-ive:local value --data /data --asof 2025-06-30 --out /app/out
+docker run --rm -v "C:\path\to\data:/data:ro" yubi-ive:local check-quote --data /data --asof 2025-06-30 --isin INE001A07011 --price 101.10
+docker run --rm -v "C:\path\to\data:/data:ro" yubi-ive:local explain --data /data --asof 2025-06-30 --isin INE001A07011
+```
+
+**No data at hand? Simulate a market, then value it.** The repository's only shipped sample,
+`tests/fixtures/tiny_market`, has 3 bonds: too few for a calibrated interval, so every bond gets
+grade D and `INSUFFICIENT_CALIBRATION`. A simulated market of about 400 bonds shows real intervals
+and a quote check that can say "consistent" or "suspicious":
+
+    docker run --rm -v "$(pwd)/out:/app/out" yubi-ive:local simulate --scenario baseline --seed 20261206 --out /app/out/sample
+    docker run --rm -v "$(pwd)/out:/app/out" yubi-ive:local value --data /app/out/sample --asof 2025-12-30 --out /app/out/valued
+    docker run --rm -v "$(pwd)/out:/app/out" yubi-ive:local check-quote --data /app/out/sample --asof 2025-12-30 --isin INEAA0007016 --price 95.07
+
+```powershell
+New-Item -ItemType Directory -Force out | Out-Null
+docker run --rm -v "${PWD}\out:/app/out" yubi-ive:local simulate --scenario baseline --seed 20261206 --out /app/out/sample
+docker run --rm -v "${PWD}\out:/app/out" yubi-ive:local value --data /app/out/sample --asof 2025-12-30 --out /app/out/valued
+docker run --rm -v "${PWD}\out:/app/out" yubi-ive:local check-quote --data /app/out/sample --asof 2025-12-30 --isin INEAA0007016 --price 95.07
+```
+
+On Linux, add `--user "$(id -u):$(id -g)"` so the files in `./out` belong to you. The first
+command writes the four input files (and the simulator's ground truth, which the engine never
+reads) to `out/sample`; the second values the 375 live bonds on the last date and writes
+`out/valued/report.html`; the third checks the bond's model price.
 
 `value` uses only records dated on or before `--asof` and writes `valuations.csv`,
 `valuations.json`, `data_quality.json`, `summary.json` and `report.html` (columns and keys in
@@ -142,6 +189,7 @@ formulas in [docs/methodology.md](docs/methodology.md).
                     config, bench
       config.py     every methodological setting, with documented defaults
     tests/          unit, invariants, edge, adversarial, parity, architecture
+    tools/          render_docs.py: writes the numbers of the docs from the output files
     docs/           methodology, validation, outputs, data contract, conventions, architecture
 
 ## Headline results
@@ -164,23 +212,23 @@ misses are not counted as independent):
 
 | level | baseline coverage | Wilson 95% | day-bootstrap 95% | calm coverage | day-bootstrap 95% |
 | --- | --- | --- | --- | --- | --- |
-| 50% | 0.502 | [0.489, 0.516] | [0.484, 0.521] | 0.500 | [0.486, 0.516] |
-| 80% | 0.799 | [0.788, 0.810] | [0.785, 0.813] | 0.804 | [0.794, 0.814] |
-| 90% | 0.900 | [0.891, 0.908] | [0.888, 0.910] | 0.902 | [0.894, 0.910] |
-| 95% | 0.952 | [0.946, 0.958] | [0.944, 0.960] | 0.953 | [0.947, 0.959] |
-| 99% | 0.991 | [0.988, 0.993] | [0.988, 0.993] | 0.991 | [0.987, 0.994] |
+| 50% | 0.505 | [0.491, 0.519] | [0.487, 0.523] | 0.504 | [0.489, 0.519] |
+| 80% | 0.801 | [0.789, 0.812] | [0.786, 0.814] | 0.805 | [0.795, 0.815] |
+| 90% | 0.904 | [0.895, 0.912] | [0.892, 0.914] | 0.905 | [0.896, 0.913] |
+| 95% | 0.955 | [0.948, 0.960] | [0.947, 0.961] | 0.954 | [0.947, 0.961] |
+| 99% | 0.991 | [0.988, 0.993] | [0.988, 0.994] | 0.991 | [0.988, 0.994] |
 
-Hold-outs: 4982 (baseline), 4925 (calm). Over 5 seeds the 90% coverage is
-0.904 (sd 0.004) in baseline and 0.904
+Hold-outs: 4981 (baseline), 4925 (calm). Over 5 seeds the 90% coverage is
+0.905 (sd 0.002) in baseline and 0.905
 (sd 0.003) in calm.
 
 90% coverage by business days since the bond's previous trade (baseline):
 
 | group | <=5 | 6-20 | 21-60 | >60 | never traded |
 | --- | --- | --- | --- | --- | --- |
-| coverage | 0.897 | 0.901 | 0.905 | 0.932 | 0.915 |
-| day-bootstrap 95% | [0.885, 0.908] | [0.881, 0.919] | [0.874, 0.932] | [0.882, 0.973] | [0.852, 0.966] |
-| hold-outs | 3252 | 1111 | 420 | 117 | 82 |
+| coverage | 0.901 | 0.906 | 0.907 | 0.940 | 0.915 |
+| day-bootstrap 95% | [0.889, 0.912] | [0.889, 0.923] | [0.877, 0.934] | [0.890, 0.981] | [0.852, 0.966] |
+| hold-outs | 3252 | 1111 | 420 | 116 | 82 |
 
 ![Coverage by staleness group in report.html](docs/images/report-coverage-groups.png)
 
@@ -190,10 +238,10 @@ Newey-West variance on daily MAE):
 
 | scenario | hier | last_spread | hier minus last_spread [95%] | DM p | matrix | DM p |
 | --- | --- | --- | --- | --- | --- | --- |
-| baseline | 6.76 | 10.54 | -3.77 [-6.09, -1.91] | 2e-04 | 20.45 | 9e-17 |
-| calm | 6.46 | 7.83 | -1.37 [-1.68, -1.09] | 1e-19 | 16.13 | 1e-192 |
-| credit_stress | 7.57 | 18.39 | -10.82 [-17.75, -5.20] | 3e-04 | 33.62 | 3e-04 |
-| liquidity_drought | 8.70 | 10.22 | -1.52 [-2.31, -0.77] | 2e-05 | 15.53 | 2e-43 |
+| baseline | 6.73 | 10.54 | -3.81 [-6.12, -1.96] | 1e-04 | 20.35 | 1e-16 |
+| calm | 6.46 | 7.91 | -1.45 [-1.87, -1.10] | 2e-14 | 16.13 | 5e-197 |
+| credit_stress | 7.77 | 18.51 | -10.74 [-17.68, -5.10] | 3e-04 | 33.73 | 3e-04 |
+| liquidity_drought | 8.64 | 10.56 | -1.92 [-3.17, -0.88] | 1e-04 | 15.86 | 4e-39 |
 
 Benchmarks (laptop on mains power, 12th Gen Intel(R) Core(TM) i7-12650H, 16 logical cores,
 15.7 GB RAM, Windows-11-10.0.26300-SP0, Python 3.12.13, NumPy 2.5.5, BLAS scipy-openblas 0.3.34.237.2; markets
@@ -201,31 +249,57 @@ simulated over 120 business days):
 
 | measure | value |
 | --- | --- |
-| batch clean price, 100k bonds | 1,126,061 bonds/s |
-| batch yield solve, 100k bonds | 157,597 bonds/s |
-| batch vs scalar loop, 1k bonds (price / risk / yield) | 33x / 41x / 12x |
-| `value()` cold, 390 live bonds (p50) | 3.66 s |
-| `value()` warm, 390 / 1767 / 9259 live bonds (p50) | 15.0 / 44.7 / 225.9 ms |
-| `value()` warm p95 / p99, 9259 live bonds | 369.6 / 453.8 ms |
-| `holdout()` per day, 390 / 9259 live bonds (p50) | 32.3 / 237.7 ms |
-| scaling exponent b (time ~ bonds^b): cold / warm / hold-out | 0.57 / 0.86 / 0.64 |
+| batch clean price, 100k bonds | 1,481,264 bonds/s |
+| batch yield solve, 100k bonds | 185,385 bonds/s |
+| batch vs scalar loop, 1k bonds (price / risk / yield) | 35x / 34x / 21x |
+| `value()` cold, 390 live bonds (p50) | 2.47 s |
+| `value()` warm, 390 / 1767 / 9259 live bonds (p50) | 9.3 / 38.2 / 209.5 ms |
+| `value()` warm p95 / p99, 9259 live bonds | 363.4 / 453.7 ms |
+| `holdout()` per day, 390 / 9259 live bonds (p50) | 17.5 / 229.6 ms |
+| scaling exponent b (time ~ bonds^b): cold / warm / hold-out | 0.67 / 0.98 / 0.81 |
 
 Generalization ([docs/generalization.md](docs/generalization.md)): the unchanged engine with its
-default settings on 12 simulator variants never used in development (spread levels, trade
+default settings on 13 simulator variants never used in development (spread levels, trade
 noise, trading intensity, unseen sector names with a riskier rating mix, 40 days of history, a
-4,000-bond universe, inverted and 4% or 10% curves, semiannual and 30/360-heavy bonds), 3 new
-seeds each:
+4,000-bond universe, inverted and 4% or 10% curves, semiannual and 30/360-heavy bonds, issuer
+repricings with no rating action), 3 new seeds each:
 
-- 90% coverage stayed between 0.892 and 0.905 in every run, and hier beat
-  last_spread (DM p at most 0.004) and matrix in every run.
-- Three times noisier trades raise the hold-out MAE from 7.93 to 14.18 bp; the
-  intervals widen from 33.3 to 60.6 bp and coverage stays at
-  0.900.
+- Pooled over its 3 seeds, every variant's 90% coverage lies between 0.889 and
+  0.906; per seed (45 runs) it ranges from 0.876 to
+  0.909. hier beat last_spread (DM p at most 0.005) and matrix in every
+  variant except issuer_repricing, where last_spread had the lower hold-out MAE
+  (8.75 against 9.35 bp, DM p 0.011).
+- Issuer repricings with no rating action (9 moves of 120 to 250 bp and 9 of 60 to 100 bp
+  over the three seeds; the corroboration rules were fixed before these seeds were run and not
+  changed after): a repriced issuer's value moves only once its own prints confirm the move, and
+  its first print came a median 10 business days after the event (at most 34). 40
+  business days after a move of 120 bp or more, 5 of 9 issuers were within 20 bp of
+  the true spread (median error 12.3 bp); for the smaller moves, 2 of 9 (median
+  41.7 bp). Per-event table in docs/generalization.md.
+- Three times noisier trades raise the hold-out MAE from 8.18 to 14.46 bp; the
+  intervals widen from 34.1 to 62.0 bp and coverage stays at
+  0.901.
 - With only 40 business days of history the intervals degrade on the safe side: the bonds without
-  a trade in the window are over-covered (0.990 [0.968, 1.000], against
-  0.926 with full history on the same dates) and flagged GROUP_POOLED more often; no
+  a trade in the window are over-covered (0.970 [0.945, 0.990], against
+  0.942 with full history on the same dates) and flagged GROUP_POOLED more often; no
   interval becomes narrower. Curve regime and coupon conventions change hold-out MAE by at most
-  0.05 bp.
+  0.06 bp.
+
+## Regenerating the numbers
+
+Every number in this README, SUBMISSION.md, docs/validation.md and docs/generalization.md comes
+from one set of output files. After
+
+    uv run ivengine backtest --jobs 6 --out out/backtest
+    uv run ivengine generalize --jobs 6 --out out/generalization
+    uv run ivengine bench --out out/bench
+
+`uv run python tools/render_docs.py` writes them into the docs (`--check` only reports which docs
+are out of date; `--sources FILE` writes the file and row behind each key). README.md and
+SUBMISSION.md are rendered from `tools/templates/*.tmpl`; `tools/doc_registry.py` defines every
+key; in the two docs/ files only the marked generated blocks are rewritten, and Section 8 of
+SUBMISSION.md is written by hand. CI wall-clock times
+come from the docker-e2e job logs and are recorded in `tools/ci_runs.json`.
 
 ## Testing
 
@@ -234,7 +308,7 @@ seeds each:
     uv run pytest -q -m slow           # backtest, bench, demo, long properties (two CI jobs)
     uv run pytest tests/parity -q      # QuantLib 1.44 parity
 
-590 tests: unit (432), invariants with Hypothesis (14), edge (74), adversarial (11), parity (47)
+610 tests: unit (447), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
 and architecture (12). CI combines coverage from the three test jobs and fails under 95%.
 
 Invariants proven by tests:
@@ -247,8 +321,15 @@ Invariants proven by tests:
 - No lookahead: changing or adding any record dated after t leaves `value(t)`, `holdout(t)`, the
   calibration, the stress factor and the level index at t unchanged; a weekend trade is invisible
   on the Friday before.
-- A hold-out bond never informs its own prediction, including its fold's level index.
-- Determinism: the same inputs give identical outputs, and `--jobs 1` and `--jobs 4` give
+- A hold-out bond never informs its own prediction, including its fold's level index and any
+  outlier confirmation or repricing that rests on its own print.
+- An isolated bad print stays out of every fit and moves other bonds by less than 0.5 bp; two bad
+  prints of unrelated issuers do not confirm each other; an issuer repricing with no rating
+  action is in the value from the day it is confirmed, never before (the independent review's
+  +150 bp case: before the fix no later print of the issuer was inside its 90% interval).
+- Call order does not matter: `value` and `holdout` give identical frames whichever dates were
+  valued before.
+- Determinism: the same inputs give identical outputs in any call order, and `--jobs 1` and `--jobs 4` give
   byte-identical backtest files.
 - Ingestion is idempotent: duplicated or shuffled input rows give the same valuations.
 - Intervals are nested across levels and map exactly from spread to yield to price, so coverage
@@ -266,7 +347,8 @@ Invariants proven by tests:
 
 - Python dependencies pinned with `==` in `pyproject.toml` and locked in `uv.lock`
   (`uv sync --frozen` in CI and in the image).
-- Docker base images (`python:3.12-slim-bookworm`, `ghcr.io/astral-sh/uv`) pinned by digest;
+- Docker base images (`python:3.12-slim-bookworm`, `ghcr.io/astral-sh/uv`) pinned by digest, and
+  no floating Dockerfile frontend (the built-in BuildKit frontend runs the cache mounts);
   GitHub Actions pinned by commit SHA.
 - No network access at run time; the demo generates its own data.
 - Every random draw comes from an explicit seed (default 20261206) through
@@ -289,15 +371,24 @@ Known limitations (measured; details in docs/methodology.md):
 
 - A very large common jump is not fully absorbed on its own day: in credit_stress (one credit
   jump three times the baseline one) the hold-out MAE is 49.1 bp on the jump day against
-  5.8 bp the day before, and the 90% coverage that day is 0.154.
-- Never-traded intervals are conservative in calm markets: 90% coverage 0.892 to
+  5.9 bp the day before, and the 90% coverage that day is 0.154.
+- Never-traded intervals are conservative in calm markets: 90% coverage 0.891 to
   0.970 over 5 seeds, because the extended calibration window reaches the start of the
   data (accepted; censoring that warm-up period is future work).
 - The rating-band level indices cost a small, statistically significant amount of hold-out
   accuracy in markets where every rating moves alike, in exchange for much smaller low-rating
   errors after a common jump (docs/validation.md, finding 4).
+- Issuer repricings lag. A move is in the value only after the issuer's own prints confirm it,
+  so a thinly traded issuer stays at its old level, flagged OUTLIER_PENDING, until it trades
+  again. A move of 100 bp or less often stays under the stage (b) floor (75 bp of residual), so
+  it is never an outlier and is absorbed only at the model's normal speed (60-day issuer
+  half-life, noise-shrunk bond residual). On the unseen seeds these moves were still
+  41.7 bp off (median; worst 118.4 bp) 40 business days later.
+- Two bad prints in the same direction and of comparable size on one issuer, close together or
+  on consecutive trading days of the issuer, confirm each other and enter the fit as a repricing
+  (methodology 4, limits; measured in dirty_data, docs/validation.md).
 - Illiquid intervals over-cover when trading is sparse or the history is short (generalization
-  study: 0.932 at 0.3x trading intensity, 0.990 with 40 days of history).
+  study: 0.924 at 0.3x trading intensity, 0.970 with 40 days of history).
 - The data is synthetic; the engine has not been run on real Indian OTC prints. The
   generalization study varies the simulator's parameters, not its model.
 - Settlement is T+0 and coupons are unadjusted for holidays.

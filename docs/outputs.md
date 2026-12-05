@@ -82,7 +82,7 @@ suite: 180 business days instead of 260, the rate shock on day 100 and the credi
 
 `ivengine demo --full` simulates the standard 260-day market (rate shock on day 130, credit
 stress on day 190) and replaces stages 3 and 4 with the complete validation suite of
-docs/validation.md: 7 scenarios, 5 seeds, ablations, comparison runs, business days 70 to 259
+docs/validation.md: 8 scenarios, 5 seeds, ablations, comparison runs, business days 70 to 259
 (about 5 minutes with `--jobs 6`). Stage 5 is the same.
 
 ## Files
@@ -140,7 +140,12 @@ Interval columns are empty when there are too few calibration scores for a finit
 than the as-of date), `NO_RATING`, `RATING_EXTRAPOLATED`, `UNSEEN_SECTOR`, `NEVER_TRADED`,
 `STALE` (more than 20 business days since the last trade), `SPARSE_BUCKET`, `DEFAULTED`,
 `NO_MARKET_DATA` (no usable trades in the window: no valuation), `RHO_DEFAULT`,
-`FALLBACK_MATRIX`, `GROUP_POOLED`, `INSUFFICIENT_CALIBRATION`, `ALPHA_CLIPPED`.
+`FALLBACK_MATRIX`, `OUTLIER_PENDING` (an unconfirmed outlier print of the issuer can still be
+confirmed), `REPRICING_ABSORBED` (an issuer repricing was confirmed in the last 5 business days),
+`GROUP_POOLED`, `INSUFFICIENT_CALIBRATION`, `ALPHA_CLIPPED`, `INTERVAL_BOUND_INVALID` (a bound
+implies an effective annual yield of -100% or less; its yield and price are empty). The
+diagnostics count rejected or pending outliers (`outliers_stage_b`) and confirmed ones
+(`outliers_confirmed`).
 
 ## JSON keys
 

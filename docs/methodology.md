@@ -82,9 +82,110 @@ For observation day d, let `prev` be the latest earlier daily fit. For each obse
     r = spread - S_prev(x) - u_prev(k)
     z = |r - median(r)| / max(1.4826 MAD(r), outlier_min_scale_bp)
 
-The median and MAD are taken over day d's cross-section. An observation is dropped only if
+The median and MAD are taken over day d's cross-section. An observation is a candidate only if
 z > `outlier_z` AND |r| > `outlier_abs_floor_bp`. A market-wide move shifts every r together, so
-the median moves with it and nothing is dropped. Drops are listed in the valuation diagnostics.
+the median moves with it and nothing is flagged.
+
+**Why stage (b) needs corroboration.** A candidate alone cannot tell a bad print from an issuer
+that repriced. Before Step 07c every candidate was rejected; because the next day's candidates are
+judged against a fit that never saw the move, an issuer that repriced with no rating action was
+rejected on every later day too, and valued at its old level with normal-looking intervals (found
+by an independent review). With `outlier_confirm` (on by default) a candidate is rejected only if
+nothing else backs it. The rules, with the config fields that set them:
+
+**C1. Comparable residuals.** Two stage (b) residuals r1 and r2 are comparable when
+
+    r1 r2 > 0   and   min(|r1|, |r2|) >= outlier_confirm_ratio x max(|r1|, |r2|)     (ratio 0.5)
+
+Same direction and the same order of size: a +150 bp repricing is backed by +90 or +250 bp, not by
++40 bp of ordinary noise or by -150 bp. A ratio rather than an absolute band keeps the rule the
+same for 80 bp and 300 bp moves.
+
+**C2. Acceptance.** A candidate c of issuer k on day d (residual r_c) is accepted, valid from d,
+if a comparable residual exists for
+
+- (i) a different bond of issuer k on day d. Two bonds of one issuer moving together on one day
+  is the signature of an issuer event; a fat finger hits one print.
+- (ii) any bond of issuer k on an earlier day within `outlier_confirm_days` (5) business days.
+  A repricing persists, so the next prints of the issuer confirm it; an isolated error does not
+  repeat.
+- (iii) any bond of issuer k on the issuer's previous day with evaluated observations, however
+  long ago. Without it an issuer that trades less often than every 5 business days could never
+  confirm a repricing: each print would expire before the next arrived.
+
+The backing observation may itself be a candidate or an accepted observation.
+
+**C3. Pending and confirmation.** A candidate without backing is pending. On a later day d a
+pending candidate p of issuer k is confirmed, valid from d, when a day-d observation of issuer k
+has a comparable residual and d is within `outlier_confirm_days` of p or is the issuer's first
+day with evaluated observations after p. It is rejected for good once the window has passed and
+the issuer has traded after p without confirming it.
+
+**C4. Residuals across days.** Each residual is measured against the fit before its own day.
+Before two residuals of different days are compared, the issuer's repricing jumps confirmed
+between them are removed:
+
+    r_j' = r_j - sum of J (issuer k, confirmed on days in [day_j, d))
+
+A deviation that a confirmed repricing already explains then corroborates nothing later; without
+this, an error the day after a repricing was "backed" by the repricing's own prints.
+
+**C5. Jump estimate.** Every issuer with observations accepted or confirmed on day c gets one
+repricing (k, break, c, J):
+
+    J     = median of r' over the observations made valid on c and their same-day backers
+    break = earliest day among those observations and all their backers
+
+Only residuals measured against fits that do not contain the move enter J (backers from earlier
+days that were already valid are left out), and the median ignores one stray value in the group.
+
+**C6. Where the jump enters.** In every fit dated c or later:
+
+    issuer residual of an observation of issuer k dated before the break:  r_i + J
+    u_k = (sum_i w_i (r_i + shift_i) + kappa J_k) / (W_k + kappa)
+
+where shift_i is the sum of the issuer's jumps whose break is after observation i, and J_k the
+sum of all its jumps confirmed on or before the fit's day. The first line moves the issuer's
+history to its new level. The second line also moves the prior mean of u_k from 0 to J_k: with
+the old prior the jump would be shrunk by W_k / (W_k + kappa), which for an issuer with little
+weight in the window left most of the move unexplained, and its later prints then triggered
+further, oscillating repricings. The surface is fitted on the observations as they are: shifting
+them there as well let a heavily traded issuer move its own rating-sector bucket and count the
+jump twice (an overshoot of about 30 bp in the development case below).
+
+**C7. No lookahead.** An observation accepted or confirmed on day c is valid for every fit dated
+c or later and for no fit dated before c (`o_clean_from`); repricings apply from their confirming
+day on. Fits recomputed later for earlier dates (hold-out folds, trade-free days) see exactly
+what a fit computed in date order saw, and the bond's previous observation in a hold-out is the
+last one valid before the hold-out day.
+
+**C8. Hold-out folds.** A fold's fit at day d also leaves out every observation confirmed on d
+only by the fold's own observations, and every repricing confirmed on d (its jump may be
+estimated from the fold's observations), so a held-out print never enters its own prediction.
+
+**Flags.** `OUTLIER_PENDING` on every bond of an issuer with a candidate that can still be
+confirmed; `REPRICING_ABSORBED` when a repricing of the issuer was confirmed in the last
+`outlier_confirm_days`. Rejected and pending candidates are listed in the diagnostics
+(`outliers_stage_b`), confirmed ones in `outliers_confirmed`.
+
+**How the rules were developed, and the evidence.** Rules C4 to C6 and rule (iii) were added
+while iterating on two cases: the review's reproduction (calm, seed 11, +150 bp on the most traded
+issuer) and the issuer_repricing scenario on its default seed 20261206. Those runs are development
+data, not evidence. The evidence is the generalization study's issuer_repricing variant on seeds
+31001 to 31003, which the rules never saw and which was run once after the rules were fixed
+(docs/generalization.md, section "Issuer repricing on unseen seeds"). No rule or setting was
+changed after it.
+
+**Limits** (numbers in docs/generalization.md and docs/validation.md):
+
+- Two errors in the same direction and of comparable size on one issuer within the window, or on
+  consecutive trading days of the issuer, confirm each other. In dirty_data (10 times the error
+  rate) two such pairs on single bonds were accepted as repricings; hold-out MAE there rose by
+  0.20 bp a day against the Step 07b code (Diebold-Mariano p 0.04).
+- A move smaller than `outlier_abs_floor_bp` (75 bp) is never a candidate. It enters the fit at
+  once but is absorbed only at the model's normal speed: the issuer effect has a 60-day
+  half-life and a single print's bond residual is shrunk toward the model as possible noise, so
+  the issuer stays off for weeks.
 
 ## 5. Observation weights (`SurfaceConfig`, `IssuerConfig`)
 
@@ -300,8 +401,9 @@ For the bonds observed on t:
 2. For each fold, the day-t surface, issuer effects and matrix are refitted without that fold's
    day-t observations.
 3. Earlier days' fits come from the FitHistory cache.
-4. The bond residual is taken from the bond's previous observation, decayed with the rho of the
-   latest fit before t.
+4. The bond residual is taken from the bond's previous observation valid before t, decayed with
+   the rho of the final fit of the last observation day before t (never a fit cached for a
+   trade-free date, so the result does not depend on which dates were valued earlier).
 
 The result is predicted vs observed spread per bond, with the components, variances, staleness
 (bd since the previous observation) and flags.
@@ -309,8 +411,10 @@ The result is predicted vs observed spread per bond, with the components, varian
 ## 12. Caching
 
 Daily fits are memoized in a FitHistory keyed by calendar day. A fit for day d reads only
-observations dated on or before d, so it is computed once and reused by every later valuation,
-hold-out and backtest. Estimators are cached per (MarketData object, EngineConfig).
+observations dated on or before d and valid as of d, so it is computed once and reused by every
+later valuation, hold-out and backtest, and the same inputs give the same outputs in any call
+order (a test interleaves value and holdout calls). Estimators are cached per (MarketData object,
+EngineConfig).
 
 ## 13. Uncertainty (`uncertainty/`, `UncertaintyConfig`)
 
@@ -484,6 +588,9 @@ decreasing. The yield interval is [y(s_lo), y(s_hi)] and the price interval is [
 spread is inside its interval exactly when its yield is, and exactly when its price is, so
 coverage transfers without loss.
 
+A spread bound with curve eay + bound <= -1 has no yield: its yield and price bounds are NaN and
+the bond is flagged `INTERVAL_BOUND_INVALID`.
+
 **Grade.** From the half-width of the `grade_level` (90%) yield interval: A, B, C up to
 `grade_thresholds_bp` (10, 25, 50 bp); D above, or when no finite interval exists.
 
@@ -570,7 +677,9 @@ same random streams, so each isolates one stress):
 - credit_stress: calm plus one credit factor jump 3x the baseline jump;
 - liquidity_drought: calm plus trading intensity x0.2;
 - dirty_data: calm plus 10x fat-finger and duplicate rates;
-- downgrade_wave: calm plus 5x the downgrade intensity.
+- downgrade_wave: calm plus 5x the downgrade intensity;
+- issuer_repricing: calm plus six persistent issuer-specific spread moves with no rating action
+  (+150, -100, +250, +80, -60, +120 bp on business days 60 to 210), one issuer each.
 
 **Robustness.** baseline and calm on 5 fixed seeds; mean and standard deviation of the headline
 metrics.
