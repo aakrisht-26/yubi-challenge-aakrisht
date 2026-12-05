@@ -34,7 +34,7 @@ never sees that ground truth.
 | 90% coverage, illiquid bonds (last trade more than 60 business days before, or never traded) | 0.929 (day-bootstrap 95% [0.890, 0.963], 198 hold-outs) |
 | hold-out MAE, baseline | 6.73 bp, against 10.54 bp (last spread) and 20.35 bp (rating x tenor matrix); lower than last spread in all 8 scenarios, DM p <= 3e-04 |
 | QuantLib 1.44 parity | 3,400 generated bonds: schedules exact, clean price within 1e-9 per 100, yield within 1e-10 |
-| `make run` (cold build plus demo) | 25.7 to 35.7 s on GitHub runners (limit 3 minutes) |
+| `make run` (cold build plus demo) | 32.3 to 37.3 s on GitHub runners (limit 3 minutes) |
 | unseen market variants | 13 variants, 3 new seeds each: 90% coverage 0.889 to 0.906 per variant |
 | tests | 687, combined line coverage 97% in CI |
 
@@ -86,8 +86,8 @@ below come from that suite.
 
 Runtime on GitHub `ubuntu-24.04` runners, from a cold Docker state (images removed and the build
 cache pruned, so the base images, the uv image and every wheel are downloaded): `make run` took
-25.7 to 35.7 s and the demo itself 13.1 to 20.7 s
-over 2 CI runs of commit 2bdce8d (runs 47573515147 and 47573519575; limit in the PDF: 3
+32.3 to 37.3 s and the demo itself 13.5 to 14.9 s
+over 2 CI runs of commit 4a497db (runs 47579601340 and 47579605188; limit in the PDF: 3
 minutes). These times assume a data-centre network. Most of a cold build is downloading, so on a
 slow connection the download dominates: on a residential link of about 70 KB/s a local cold build
 took 1361 s, of which 287 s pulling the uv image and 873 s downloading wheels. Pulling the two base

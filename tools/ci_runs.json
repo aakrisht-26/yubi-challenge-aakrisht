@@ -1,8 +1,8 @@
 {
   "note": "docker-e2e wall-clock seconds from the CI logs ('make run wall-clock' and 'demo container run'), and the combined line coverage from the TOTAL line of the coverage job; replace with the runs of the commit the docs describe, then re-render.",
   "runs": [
-    {"run_id": 47573515147, "event": "push", "commit": "2bdce8d", "make_run_seconds": 35.7, "demo_seconds": 20.7},
-    {"run_id": 47573519575, "event": "pull_request", "commit": "2bdce8d", "make_run_seconds": 25.7, "demo_seconds": 13.1}
+    {"run_id": 47579601340, "event": "push", "commit": "4a497db", "make_run_seconds": 32.3, "demo_seconds": 13.5},
+    {"run_id": 47579605188, "event": "pull_request", "commit": "4a497db", "make_run_seconds": 37.3, "demo_seconds": 14.9}
   ],
-  "coverage": {"run_id": 47573515147, "commit": "2bdce8d", "total_percent": 97}
+  "coverage": {"run_id": 47579601340, "commit": "4a497db", "total_percent": 97}
 }
