@@ -3,9 +3,11 @@ that were never used during development.
 
 Every variant starts from the baseline simulator preset and changes one aspect of the market
 (spread levels, trade noise, trading intensity, sector names and rating mix, history length,
-universe size, curve regime, instrument conventions). Each variant runs on three seeds that were
-never used during development. Nothing in ``EngineConfig`` is changed: the engine runs with the
-defaults plus the backtest's level grid, exactly as in the main backtest.
+universe size, curve regime, instrument conventions), except issuer_repricing, which is the
+issuer_repricing scenario preset (calm plus six issuer moves with no rating action). Each variant
+runs on three seeds that were never used during development. Nothing in ``EngineConfig`` is
+changed: the engine runs with the defaults plus the backtest's level grid, exactly as in the main
+backtest.
 
 Per (variant, seed) the walk-forward of :mod:`ivengine.backtest.walkforward` runs hold-outs for
 hier, last_spread and matrix and values every live bond with hier. The three seeds are then
@@ -15,6 +17,10 @@ intervals are day-block bootstrap intervals over the pooled hold-outs.
 The short-history variant values each as-of date on a market cut to the last
 ``SHORT_HISTORY_DAYS`` business days of trades and quotes before it (bonds and point-in-time
 ratings are kept), so every valuation sees only that much price history.
+
+For issuer_repricing, ``repricing_events.csv`` follows each move: the mean absolute error of the
+issuer's live hier valuations against the true spread, and the share of them whose 90% interval
+contains it, at fixed business-day offsets from the event day.
 
 Like the rest of ``backtest/`` this module reads the simulator's ground truth; the engine never
 does.
@@ -39,7 +45,7 @@ from ivengine.atomic import write_csv, write_json
 from ivengine.backtest.runner import MODEL, BacktestConfig, evaluate, headline, read_truth
 from ivengine.backtest.walkforward import WalkForward, business_dates, walk_forward
 from ivengine.data import MarketData, load_market_data
-from ivengine.sim import SimConfig, run_simulation
+from ivengine.sim import SimConfig, run_simulation, scenario_config
 from ivengine.sim.config import SECTORS
 
 GEN_SEEDS: tuple[int, ...] = (31001, 31002, 31003)
@@ -92,6 +98,9 @@ LOW_RATING_WEIGHTS: tuple[float, ...] = (
 )
 """Initial rating mix shifted to A and BBB (the default is 30% AAA and 85% AA- or better)."""
 
+EVENT_OFFSETS: tuple[int, ...] = (0, 2, 5, 10, 20, 40)
+"""Business days after an issuer repricing at which repricing_events.csv measures the error."""
+
 UNIVERSE_ISSUERS = 1130
 """About 4,000 bonds (the default 120 issuers give about 425)."""
 
@@ -136,6 +145,8 @@ class Variant:
     """Evaluate only on the short-history as-of grid (business days 60, 63, ...)."""
     history_days: int | None = None
     """Business days of trades and quotes kept before each as-of date (None: all of them)."""
+    repricings: bool = False
+    """Follow the simulator's issuer_repricing events (repricing_events.csv)."""
 
 
 VARIANTS: tuple[Variant, ...] = (
@@ -215,6 +226,14 @@ VARIANTS: tuple[Variant, ...] = (
             freq_weights=(0.15, 0.75, 0.07, 0.03),
             day_count_weights=(0.15, 0.10, 0.45, 0.05, 0.25),
         ),
+    ),
+    Variant(
+        "issuer_repricing",
+        "i",
+        "calm plus six persistent issuer moves (+150, -100, +250, +80, -60, +120 bp), "
+        "no rating action",
+        lambda c: scenario_config("issuer_repricing", c),
+        repricings=True,
     ),
 )
 VARIANT_NAMES: tuple[str, ...] = tuple(v.name for v in VARIANTS)
@@ -303,7 +322,7 @@ def run_one(name: str, seed: int, cfg: GenConfig) -> dict[str, Any]:
         if var.rename_sectors:
             _rename_sectors(root)
         market, report = load_market_data(root)
-        fair, _ = read_truth(root)
+        fair, events = read_truth(root)
         days = business_dates(market)
         grid = days[SHORT_HISTORY_FIRST::SHORT_HISTORY_STEP]
         if var.grid and var.history_days is not None:
@@ -351,10 +370,12 @@ def run_one(name: str, seed: int, cfg: GenConfig) -> dict[str, Any]:
                 fair,
                 value_methods=(MODEL,),
             )
+    reprice = repricing_rows(wf, events, market, days, seed) if var.repricings else []
     return {
         "variant": name,
         "seed": seed,
         "walk": wf,
+        "repricings": reprice,
         "days": days,
         "bonds": len(market.bonds),
         "issuers": int(market.bonds["issuer_id"].nunique()),
@@ -364,6 +385,58 @@ def run_one(name: str, seed: int, cfg: GenConfig) -> dict[str, Any]:
         **_market_facts(market),
         "seconds": time.perf_counter() - t0,
     }
+
+
+def repricing_rows(
+    wf: WalkForward, events: pd.DataFrame, market: MarketData, days: list[Any], seed: int
+) -> list[dict[str, Any]]:
+    """Per issuer_repricing event and offset: error and 90% fair coverage of the issuer's live
+    hier valuations, and the business days from the event to the issuer's first trade."""
+    ev = events[events["event_type"] == "issuer_repricing"]
+    v = wf.values
+    if ev.empty or v.empty:
+        return []
+    v = v[v["method"] == MODEL]
+    issuer_of = market.bonds.set_index("isin")["issuer_id"]
+    v_issuer = v["isin"].map(issuer_of)
+    v_day = pd.to_datetime(v["asof"]).dt.date
+    trade_day = pd.to_datetime(market.trades["trade_date"]).dt.date
+    trade_issuer = market.trades["isin"].map(issuer_of)
+    index = {d: i for i, d in enumerate(days)}
+    t_days = [index[d] for d in trade_day.tolist() if d in index]
+    t_issuers = [
+        str(x) for x, d in zip(trade_issuer.tolist(), trade_day.tolist(), strict=True) if d in index
+    ]
+    rows: list[dict[str, Any]] = []
+    for e_date, e_issuer, e_value in zip(
+        ev["date"].tolist(), ev["issuer_id"].astype(str).tolist(), ev["value"].tolist(), strict=True
+    ):
+        i0 = index[e_date]
+        traded = sorted(
+            t for t, k in zip(t_days, t_issuers, strict=True) if k == e_issuer and t >= i0
+        )
+        first = traded[0] - i0 if traded else np.nan
+        for off in EVENT_OFFSETS:
+            if i0 + off >= len(days):
+                continue
+            sel = (v_issuer == e_issuer).to_numpy() & (v_day == days[i0 + off]).to_numpy()
+            err = (v.loc[sel, "spread"] - v.loc[sel, "fair_spread"]).abs().to_numpy() * 1e4
+            cov = v.loc[sel, "fair_cov_90"].to_numpy(dtype=np.float64)
+            rows.append(
+                {
+                    "seed": seed,
+                    "event_date": str(e_date),
+                    "issuer_id": e_issuer,
+                    "move_bp": round(float(e_value) * 1e4, 1),
+                    "first_trade_offset": first,
+                    "trades_by_offset": sum(1 for t in traded if t - i0 <= off),
+                    "offset": off,
+                    "bonds": int(sel.sum()),
+                    "fair_mae_bp": float(np.nanmean(err)) if err.size else np.nan,
+                    "fair_cov90": float(np.nanmean(cov)) if np.isfinite(cov).any() else np.nan,
+                }
+            )
+    return rows
 
 
 def _market_facts(market: MarketData) -> dict[str, float]:
@@ -560,6 +633,7 @@ def run_study(
                 results.append(res)
                 say(f"{a[0]}/seed{a[1]}: {res['seconds']:.1f} s")
     summary, seeds, sources, flags = [], [], [], []
+    reprice = [row for r in results for row in r["repricings"]]
     for name in cfg.variants:
         runs = [r for r in results if r["variant"] == name]
         tables = pool_seeds(runs, cfg)
@@ -587,6 +661,8 @@ def run_study(
             ]
         ),
     }
+    if reprice:
+        frames["repricing_events"] = pd.DataFrame(reprice)
     for k, f in frames.items():
         write_csv(out / f"{k}.csv", f)
     write_json(
