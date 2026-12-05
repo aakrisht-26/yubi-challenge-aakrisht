@@ -1,0 +1,75 @@
+# Changelog
+
+All notable changes to this project are recorded here. The format follows
+[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.1.0] - 2026-12-06
+
+Presentation, decision records and supply-chain checks on top of v1.0.0. The valuation engine,
+its defaults and every validation number are unchanged.
+
+### Added
+
+- README: one-line summary, badges (CI status, Python, license, test count, coverage), an
+  "At a glance" table, the report screenshot at the top and a table of contents. The new figures
+  are rendered from the same registry as the rest of the docs (`tools/doc_registry.py`; the
+  coverage figure is read from the CI log and recorded in `tools/ci_runs.json`).
+- `docs/adr/`: nine decision records in MADR format with an index, each linking to its evidence
+  in docs/validation.md, docs/generalization.md or docs/methodology.md.
+- `LICENSE` (MIT) and the `license` field in `pyproject.toml`.
+- This changelog.
+- `.pre-commit-config.yaml` with local hooks only: `ruff check`, `ruff format --check` and
+  `mypy src` through `uv run --frozen`.
+- CI job `supply-chain`: exports the locked dependencies, audits them with a pinned pip-audit,
+  writes CycloneDX SBOMs with `uv export`, uploads both as an artifact and writes the findings to
+  the job summary (`tools/audit_summary.py`, with unit tests). Report only; it never fails the
+  build (reason in the README).
+- Docs tests: no em or en dashes in CHANGELOG.md and docs/adr/, and every relative link and
+  heading anchor in README.md, CHANGELOG.md and docs/adr/ resolves.
+
+### Changed
+
+- Package version 0.1.0 -> 1.1.0, so `ivengine --version` matches the release.
+
+## [1.0.0] - 2026-12-06
+
+The challenge submission, frozen at commit e7ac31f (tag `v1.0-submission`).
+
+### Added
+
+- Project scaffold: uv packaging with exact pins and `uv.lock`, a two-stage Dockerfile with base
+  images pinned by digest, `make run`, CI with actions pinned by commit SHA and a timed cold
+  `make run`.
+- Bond math core ([#1](https://github.com/aakrisht-26/yubi-challenge-aakrisht/pull/1)): day counts, unadjusted schedules with end-of-month rules and stubs, cash
+  flows, accrued interest, price and yield, duration, convexity and DV01, scalar and vectorized
+  batch paths; parity with QuantLib 1.44 on generated bonds; property-based invariants.
+- Data contract and market simulator ([#2](https://github.com/aakrisht-26/yubi-challenge-aakrisht/pull/2)): validation of the four input files with file, row,
+  column and reason; quarantine of bad trades; point-in-time views; a seeded synthetic market
+  with ground truth and stress presets; the layering rule that the engine never imports the
+  simulator.
+- Curve and spread model ([#3](https://github.com/aakrisht-26/yubi-challenge-aakrisht/pull/3)): daily Nelson-Siegel or Svensson fit with Huber weights, spread
+  observations on an effective-annual basis, two-stage outlier filter, rating-monotone surface,
+  empirical-Bayes issuer effects, bond residual decay, the last-trade and matrix baselines, and
+  `engine.value` / `engine.holdout`.
+- Uncertainty layer ([#4](https://github.com/aakrisht-26/yubi-challenge-aakrisht/pull/4)): AR(1)-plus-noise residual dynamics, the predictive scale sigma_hat,
+  split conformal calibration with Mondrian staleness groups, adaptive conformal inference,
+  nested levels, exact spread to yield to price mapping, grades, flags and the conformal
+  quote check.
+- Backtest and benchmarks ([#5](https://github.com/aakrisht-26/yubi-challenge-aakrisht/pull/5)): volatility-filtered conformal, the daily market level index,
+  walk-forward backtest with Kupiec, Christoffersen, Diebold-Mariano and day-block bootstrap,
+  isolated stress scenarios, 5 seeds, ablations and latency benchmarks.
+- CLI, demo and report ([#6](https://github.com/aakrisht-26/yubi-challenge-aakrisht/pull/6)): `validate`, `value`, `check-quote`, `demo`, `simulate`, `backtest`
+  and `bench`; CSV, JSON and an offline `report.html`; the calibration ladder and rating-band
+  level indices; docker-e2e and combined coverage gates in CI.
+- Documentation ([#7](https://github.com/aakrisht-26/yubi-challenge-aakrisht/pull/7)): README, SUBMISSION.md, docs/architecture.md and the docs tests.
+- Generalization and hardening ([#8](https://github.com/aakrisht-26/yubi-challenge-aakrisht/pull/8)): the study on 12 unseen simulator variants, Hypothesis
+  fuzzing of malformed input files, `--set` overrides, `ivengine config show` and
+  `ivengine explain`.
+- Fixes from the independent review ([#9](https://github.com/aakrisht-26/yubi-challenge-aakrisht/pull/9)): corroborated outlier rejection with the
+  `issuer_repricing` scenario and variant, call-order independence of hold-outs, the
+  `INTERVAL_BOUND_INVALID` flag, PowerShell commands, and every doc number rendered from one set
+  of output files by `tools/render_docs.py`.
+
+[1.1.0]: https://github.com/aakrisht-26/yubi-challenge-aakrisht/compare/v1.0-submission...v1.1.0-submission
+[1.0.0]: https://github.com/aakrisht-26/yubi-challenge-aakrisht/tree/v1.0-submission
