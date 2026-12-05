@@ -33,9 +33,10 @@ standard 260-business-day market (about 425 bonds, rate shock on day 130, credit
 190), 7 scenarios, 5 seeds and the ablations, evaluated on business days 70 to 259. All results
 below come from that suite.
 
-Runtime on GitHub `ubuntu-24.04` runners, cold build included: `make run` took 52.9
-to 112.0 s and the demo itself 34.2 to 84.6 s over seven CI runs
-of the previous 260-day default demo (limit in the PDF: 3 minutes); the shorter demo is faster.
+Runtime on GitHub `ubuntu-24.04` runners, cold build included: `make run` took 44.3
+to 61.6 s and the demo itself 16.8 to 36.3 s over six CI runs of
+this demo (runs 47504294819, 47504298048, 47504964807, 47504967749, 47505445021 and
+47505446779; limit in the PDF: 3 minutes).
 Outputs stay inside the container unless you export
 them:
 
@@ -67,12 +68,23 @@ Put `bonds.csv`, `rating_actions.csv`, `trades.csv` and `riskfree_quotes.csv` in
     docker run --rm -v /path/to/data:/data:ro yubi-ive:local \
       check-quote --data /data --asof 2025-06-30 --isin INE001A07011 --price 101.10
 
+    docker run --rm -v /path/to/data:/data:ro yubi-ive:local \
+      explain --data /data --asof 2025-06-30 --isin INE001A07011
+
 `value` uses only records dated on or before `--asof` and writes `valuations.csv`,
 `valuations.json`, `data_quality.json`, `summary.json` and `report.html` (columns and keys in
 [docs/outputs.md](docs/outputs.md)). A weekend date, a date before most of the history or a
 dataset without trades is valued with flags instead of failing. Exit codes: 0 ok, 2 usage error,
 3 the input failed validation (each problem listed with file, row, column and reason),
 4 runtime error. `make evaluate DATA=/path/to/data ASOF=2025-06-30` does the same.
+
+`explain` prints how one bond's number is built: the curve rate at its tenor, each surface
+component, the level index, the issuer effect and its shrinkage weight, the bond residual with
+its decay, every variance term of sigma_hat, the calibration set, the quantile and interval per
+level, the grade and each flag in plain English. Any engine setting can be changed for one run
+with `--set section.field=value` (repeatable, on `value`, `check-quote`, `explain`, `demo` and
+`backtest`); `ivengine config show` lists every setting, and unknown or mistyped keys stop the
+command with exit 2. The changed settings are recorded in `summary.json`.
 
 ## Architecture
 
@@ -119,11 +131,15 @@ formulas in [docs/methodology.md](docs/methodology.md).
       models/       spread observations, surface, issuer shrinkage, residual dynamics, level index
       uncertainty/  conformal quantiles, calibration ladder, ACI, volatility filter, intervals
       engine.py     value(), holdout() and check_quote(): the public valuation API
-      backtest/     walk-forward evaluation, metrics, statistical tests, scenarios (reads ground truth)
+      explain.py    the decomposition of one valuation (ivengine explain)
+      overrides.py  --set parsing and validation against EngineConfig
+      backtest/     walk-forward evaluation, metrics, statistical tests, scenarios, the
+                    generalization study (reads ground truth)
       sim/          seeded synthetic market with ground truth (never imported by the engine side)
       report/       output files, inline-SVG charts, report.html, the demo pipeline
       bench/        latency and throughput benchmarks, environment record
-      cli.py        validate, value, check-quote, demo, simulate, backtest, bench
+      cli.py        validate, value, check-quote, explain, demo, simulate, backtest, generalize,
+                    config, bench
       config.py     every methodological setting, with documented defaults
     tests/          unit, invariants, edge, adversarial, parity, architecture
     docs/           methodology, validation, outputs, data contract, conventions, architecture
@@ -194,6 +210,23 @@ simulated over 120 business days):
 | `holdout()` per day, 390 / 9259 live bonds (p50) | 32.3 / 237.7 ms |
 | scaling exponent b (time ~ bonds^b): cold / warm / hold-out | 0.57 / 0.86 / 0.64 |
 
+Generalization ([docs/generalization.md](docs/generalization.md)): the unchanged engine with its
+default settings on 12 simulator variants never used in development (spread levels, trade
+noise, trading intensity, unseen sector names with a riskier rating mix, 40 days of history, a
+4,000-bond universe, inverted and 4% or 10% curves, semiannual and 30/360-heavy bonds), 3 new
+seeds each:
+
+- 90% coverage stayed between 0.892 and 0.905 in every run, and hier beat
+  last_spread (DM p at most 0.004) and matrix in every run.
+- Three times noisier trades raise the hold-out MAE from 7.93 to 14.18 bp; the
+  intervals widen from 33.3 to 60.6 bp and coverage stays at
+  0.900.
+- With only 40 business days of history the intervals degrade on the safe side: the bonds without
+  a trade in the window are over-covered (0.990 [0.968, 1.000], against
+  0.926 with full history on the same dates) and flagged GROUP_POOLED more often; no
+  interval becomes narrower. Curve regime and coupon conventions change hold-out MAE by at most
+  0.05 bp.
+
 ## Testing
 
     uv sync --frozen
@@ -201,7 +234,7 @@ simulated over 120 business days):
     uv run pytest -q -m slow           # backtest, bench, demo, long properties (two CI jobs)
     uv run pytest tests/parity -q      # QuantLib 1.44 parity
 
-545 tests: unit (391), invariants with Hypothesis (14), edge (74), adversarial (7), parity (47)
+590 tests: unit (432), invariants with Hypothesis (14), edge (74), adversarial (11), parity (47)
 and architecture (12). CI combines coverage from the three test jobs and fails under 95%.
 
 Invariants proven by tests:
@@ -223,6 +256,11 @@ Invariants proven by tests:
 - No interval is invented: with too few calibration scores the bounds are NaN and flagged.
 - Layering: the engine never imports the simulator, and only the simulator and the backtest
   read the ground-truth folder.
+- Malformed input (Hypothesis fuzzing of the four files: dropped, duplicated and extra columns,
+  garbage, NaN, inf, huge and negative values, unicode, BOM, CRLF, empty and header-only files,
+  other date formats, very long strings, shuffled rows) either loads with quarantine records or
+  raises a validation error naming file, row and column; the CLI exits 0 or 3, never 4, with no
+  traceback or numeric warning, and no output value is NaN without a flag.
 
 ## Reproducibility
 
@@ -240,6 +278,8 @@ Invariants proven by tests:
 - [docs/methodology.md](docs/methodology.md): every formula and setting.
 - [docs/validation.md](docs/validation.md): acceptance checks, findings and every table.
 - [docs/architecture.md](docs/architecture.md): module rules, data flow, caching.
+- [docs/generalization.md](docs/generalization.md): the default engine on 12 unseen market
+  variants.
 - [docs/outputs.md](docs/outputs.md): commands, exit codes, output columns, report sections.
 - [docs/data-contract.md](docs/data-contract.md): the four input files.
 - [docs/conventions.md](docs/conventions.md): day counts, schedules, yield conventions.
@@ -256,5 +296,8 @@ Known limitations (measured; details in docs/methodology.md):
 - The rating-band level indices cost a small, statistically significant amount of hold-out
   accuracy in markets where every rating moves alike, in exchange for much smaller low-rating
   errors after a common jump (docs/validation.md, finding 4).
-- The data is synthetic; the engine has not been run on real Indian OTC prints.
+- Illiquid intervals over-cover when trading is sparse or the history is short (generalization
+  study: 0.932 at 0.3x trading intensity, 0.990 with 40 days of history).
+- The data is synthetic; the engine has not been run on real Indian OTC prints. The
+  generalization study varies the simulator's parameters, not its model.
 - Settlement is T+0 and coupons are unadjusted for holidays.

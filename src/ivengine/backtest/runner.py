@@ -23,11 +23,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ivengine.atomic import write_csv, write_json
+from ivengine.atomic import json_safe, write_csv, write_json
 from ivengine.backtest import metrics as mx
 from ivengine.backtest.walkforward import WalkForward, business_dates, walk_forward
 from ivengine.config import EngineConfig
 from ivengine.engine import METHODS
+from ivengine.overrides import config_diff
 from ivengine.sim import SimConfig, run_simulation
 from ivengine.uncertainty.conformal import GROUPS
 from ivengine.uncertainty.intervals import level_tag
@@ -446,6 +447,10 @@ def write_outputs(
             "comparisons": _records(tables["comparisons"], "model"),
         },
     }
+    overrides = config_diff(cfg.engine)
+    if overrides:
+        # Recorded only when set, so default runs keep byte-identical metrics files.
+        metrics["config_overrides"] = json_safe(overrides)
     write_json(out_dir / "metrics.json", metrics)
     timings = {r["key"]: round(r["seconds"], 3) for r in results}
     write_json(out_dir / "timings.json", {"seconds": timings, "total": sum(timings.values())})

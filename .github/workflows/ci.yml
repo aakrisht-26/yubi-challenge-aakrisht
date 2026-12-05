@@ -137,6 +137,7 @@ jobs:
           merge-multiple: true
       - name: Combine and check
         run: |
+          set -o pipefail  # without it, tee's exit status hides a coverage failure
           ls -la cov
           uv run coverage combine --keep cov/fast.coverage cov/slow-a.coverage cov/slow-b.coverage
           uv run coverage report --fail-under=95 | tee coverage.txt
@@ -163,6 +164,7 @@ jobs:
           docker image prune -af
       - name: Run make run and time it
         run: |
+          set -o pipefail  # without it, tee's exit status hides a failed make run
           start=$(date +%s.%N)
           make run 2>&1 | tee demo.log
           end=$(date +%s.%N)

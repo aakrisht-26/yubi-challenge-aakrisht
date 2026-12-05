@@ -31,8 +31,12 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime
 
+# One BLAS thread per process: the engine's matrices are small, and the demo runs three processes
+# at once, so threaded BLAS only adds contention (measured on two cores: demo 47.3 s -> 39.8 s).
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
     PATH="/app/.venv/bin:${PATH}"
 
 # User and writable output directory exist before the venv is copied; no recursive chown.

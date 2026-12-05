@@ -1,6 +1,7 @@
 """Command-line entry point for IVE (the Illiquid Valuation Engine).
 
-Commands: validate, value, check-quote, demo, simulate, backtest, bench.
+Commands: validate, value, check-quote, explain, demo, simulate, backtest, generalize, config,
+bench.
 
 Exit codes: 0 success; 2 usage error (bad arguments, unknown ISIN); 3 input data failed
 validation (structural errors); 4 runtime error. Errors print one line, then details.
@@ -29,6 +30,7 @@ DEFAULT_OUT_ROOT = Path("data") / "generated"
 DEFAULT_OUT = Path("out")
 DEFAULT_BACKTEST_OUT = Path("out") / "backtest"
 DEFAULT_BENCH_OUT = Path("out") / "bench"
+DEFAULT_GEN_OUT = Path("out") / "generalization"
 FIXTURE_HINT = "tests/fixtures/tiny_market"
 
 
@@ -54,6 +56,15 @@ SUBCOMMANDS: dict[str, tuple[str, str]] = {
         f"example:\n  ivengine check-quote --data {FIXTURE_HINT} --asof 2025-02-14 "
         "--isin INE001A07011 --price 101.10",
     ),
+    "explain": (
+        "Print the full decomposition of one bond's valuation (hier method).",
+        f"examples:\n  ivengine explain --data {FIXTURE_HINT} --asof 2025-02-18 "
+        "--isin INE001A07011\n"
+        "  ivengine explain --data out/data --asof 2025-09-01 --isin INEAA1207045 --json\n\n"
+        "shows the curve rate, surface components, level index, issuer effect and shrinkage,\n"
+        "bond residual, point estimate, every variance term of sigma_hat, the stress factor,\n"
+        "the calibration set, the quantile and interval per level, the grade and the flags",
+    ),
     "demo": (
         "Run the end-to-end demo on simulated sample data (one command).",
         "examples:\n  ivengine demo                 # about a minute\n"
@@ -69,6 +80,20 @@ SUBCOMMANDS: dict[str, tuple[str, str]] = {
         "Run the walk-forward backtest, stress scenarios, seeds and ablations.",
         "examples:\n  ivengine backtest --jobs 6\n  ivengine backtest --quick\n"
         "  ivengine backtest --scenarios baseline,calm --seeds 2 --no-ablations",
+    ),
+    "generalize": (
+        "Run the generalization study: the default engine on unseen simulator variants.",
+        "examples:\n  ivengine generalize --jobs 6\n"
+        "  ivengine generalize --variants reference,noise_x3 --out out/gen-small\n\n"
+        "writes summary.csv, seeds.csv, calib_sources.csv, flags.csv, variants.csv and\n"
+        "study.json (described in docs/generalization.md)",
+    ),
+    "config": (
+        "Print the effective engine configuration (defaults plus any --set overrides).",
+        "examples:\n  ivengine config show\n"
+        "  ivengine config show --set uncertainty.aci_gamma=0.01 --set surface.lookback_days=40\n\n"
+        "the same --set options are accepted by value, check-quote, demo and backtest;\n"
+        "keys are section.field paths as listed here",
     ),
     "bench": (
         "Run latency and throughput benchmarks.",
@@ -121,6 +146,11 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--isin", required=True, help="bond ISIN")
     q.add_argument("--price", type=float, required=True, help="quoted clean price per 100")
     q.add_argument("--method", default="hier", help="valuation method (default hier)")
+    ex = p["explain"]
+    ex.add_argument("--data", type=Path, required=True, help="input directory")
+    ex.add_argument("--asof", required=True, help="valuation date, YYYY-MM-DD")
+    ex.add_argument("--isin", required=True, help="bond ISIN")
+    ex.add_argument("--json", action="store_true", help="print JSON instead of text")
     d = p["demo"]
     d.add_argument("--full", action="store_true", help="run the complete validation suite")
     d.add_argument("--out", type=Path, default=DEFAULT_OUT, help="output directory (default out)")
@@ -151,6 +181,22 @@ def build_parser() -> argparse.ArgumentParser:
     bt.add_argument("--seeds", type=int, default=None, help="number of robustness seeds (1-5)")
     bt.add_argument("--start-day", type=int, default=None, help="first evaluation business day")
     bt.add_argument("--no-ablations", action="store_true", help="skip the ablation variants")
+    for name in ("value", "check-quote", "explain", "demo", "backtest", "config"):
+        p[name].add_argument(
+            "--set",
+            dest="overrides",
+            action="append",
+            default=[],
+            metavar="KEY=VALUE",
+            help="override one engine setting, e.g. uncertainty.aci_gamma=0.01 (repeatable; "
+            "keys: ivengine config show)",
+        )
+    p["config"].add_argument("action", choices=["show"], help="show: print the effective config")
+    p["config"].add_argument("--json", action="store_true", help="print JSON instead of lines")
+    gen = p["generalize"]
+    gen.add_argument("--out", type=Path, default=DEFAULT_GEN_OUT, help="output directory")
+    gen.add_argument("--jobs", type=int, default=1, help="parallel (variant, seed) tasks")
+    gen.add_argument("--variants", default=None, help="comma-separated variant names")
     bench = p["bench"]
     bench.add_argument("--out", type=Path, default=DEFAULT_BENCH_OUT, help="output directory")
     bench.add_argument("--quick", action="store_true", help="short run (under 30 s)")
@@ -196,6 +242,17 @@ def _check_method(method: str) -> None:
         raise UsageError(f"--method {method!r} is unknown; choose one of: {', '.join(METHODS)}")
 
 
+def _engine(args: argparse.Namespace):  # type: ignore[no-untyped-def]
+    """EngineConfig from the defaults and the command's --set overrides (exit 2 on a bad one)."""
+    from ivengine.overrides import ConfigOverrideError, apply_overrides
+
+    try:
+        cfg, _ = apply_overrides(getattr(args, "overrides", []) or [])
+    except ConfigOverrideError as exc:
+        raise UsageError(f"--set: {exc}") from None
+    return cfg
+
+
 def _load(data: Path):  # type: ignore[no-untyped-def]
     from ivengine.data import load_market_data
 
@@ -236,9 +293,12 @@ def _cmd_value(args: argparse.Namespace) -> int:
     asof = _parse_date(args.asof)
     levels = _parse_levels(args.levels)
     _check_method(args.method)
+    base = _engine(args)
     market, report = _load(args.data)
     start = time.perf_counter()
-    res = run_value(market, report, args.data, asof, args.out, method=args.method, levels=levels)
+    res = run_value(
+        market, report, args.data, asof, args.out, method=args.method, levels=levels, base=base
+    )
     val = res.summary["valuation"]
     print(
         f"ivengine value: {val['bonds_valued']} of {val['bonds_live']} live bonds valued as of "
@@ -256,12 +316,13 @@ def _cmd_check_quote(args: argparse.Namespace) -> int:
 
     asof = _parse_date(args.asof)
     _check_method(args.method)
+    base = _engine(args)
     market, _ = _load(args.data)
     view = market.as_of(asof)
     if args.isin not in set(view.bonds["isin"]):
         raise UsageError(f"--isin {args.isin!r} is not in bonds.csv")
     try:
-        q = quote_check(view, engine_config(), asof, args.isin, args.price, args.method)
+        q = quote_check(view, engine_config(base=base), asof, args.isin, args.price, args.method)
     except KeyError:
         raise UsageError(f"{args.isin} is not alive on {asof} (issue to maturity)") from None
     print(f"ivengine check-quote: {q['isin']} at {q['clean_price']:.4f} on {q['asof']}")
@@ -275,11 +336,35 @@ def _cmd_check_quote(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_explain(args: argparse.Namespace) -> int:
+    import json
+
+    from ivengine.atomic import json_safe
+    from ivengine.explain import explain, render
+
+    asof = _parse_date(args.asof)
+    base = _engine(args)
+    market, _ = _load(args.data)
+    if args.isin not in set(market.bonds["isin"]):
+        raise UsageError(f"--isin {args.isin!r} is not in bonds.csv")
+    try:
+        doc = explain(args.isin, asof, market, base)
+    except KeyError:
+        raise UsageError(f"{args.isin} is not alive on {asof} (issue to maturity)") from None
+    if args.json:
+        print(json.dumps(json_safe(doc), indent=2))
+    else:
+        for line in render(doc):
+            print(line)
+    return EXIT_OK
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
     from ivengine.report.demo import DemoConfig, format_summary, run_demo
 
     jobs = max(0, args.jobs)
-    cfg = DemoConfig.full_suite(jobs) if args.full else DemoConfig(jobs=jobs)
+    base = _engine(args)
+    cfg = DemoConfig.full_suite(jobs, base) if args.full else DemoConfig(jobs=jobs, engine=base)
     start = time.perf_counter()
     mode = "full validation suite" if args.full else "default"
     print(f"ivengine demo ({mode}) -> {args.out}", flush=True)
@@ -351,7 +436,7 @@ def _backtest_config(args: argparse.Namespace) -> object:
         cfg = r(cfg, start_day=args.start_day)
     if args.no_ablations:
         cfg = r(cfg, ablations=())
-    return cfg
+    return r(cfg, engine=_engine(args))
 
 
 def _cmd_backtest(args: argparse.Namespace) -> int:
@@ -374,6 +459,56 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_generalize(args: argparse.Namespace) -> int:
+    import dataclasses
+
+    from ivengine.backtest.generalization import VARIANT_NAMES, GenConfig, run_study
+
+    cfg = GenConfig()
+    if args.variants:
+        names = tuple(x.strip() for x in args.variants.split(",") if x.strip())
+        unknown = [x for x in names if x not in VARIANT_NAMES]
+        if unknown or not names:
+            raise UsageError(
+                f"unknown variant(s) {', '.join(unknown) or '(none given)'}; "
+                f"choose from: {', '.join(VARIANT_NAMES)}"
+            )
+        cfg = dataclasses.replace(cfg, variants=names)
+    start = time.perf_counter()
+    frames = run_study(args.out, cfg, jobs=max(1, args.jobs), progress=lambda m: _say(f"  {m}"))
+    print(f"ivengine generalize: -> {args.out} ({time.perf_counter() - start:.1f} s)")
+    for row in frames["summary"].to_dict("records"):
+        print(
+            f"  {row['variant']:<27} MAE hier {row['mae_hier_bp']:6.2f} / last_spread "
+            f"{row['mae_last_spread_bp']:6.2f} / matrix {row['mae_matrix_bp']:6.2f} bp  "
+            f"cov90 {row['cov90']:.3f}  illiquid {row['cov90_illiquid']:.3f}"
+        )
+    return EXIT_OK
+
+
+def _cmd_config(args: argparse.Namespace) -> int:
+    import dataclasses
+    import json
+
+    from ivengine.atomic import json_safe
+    from ivengine.overrides import config_diff, describe
+
+    cfg = _engine(args)
+    changed = config_diff(cfg)
+    if args.json:
+        doc = {"config": dataclasses.asdict(cfg), "overrides": changed}
+        print(json.dumps(json_safe(doc), indent=2, sort_keys=True))
+        return EXIT_OK
+    n = len(changed)
+    print(
+        f"ivengine config: effective engine configuration ({n} setting{'s' if n != 1 else ''} "
+        "changed from the defaults)"
+    )
+    for line in describe(cfg, changed):
+        print(f"  {line}")
+    return EXIT_OK
+
+
 def _cmd_bench(args: argparse.Namespace) -> int:
     from ivengine.bench import run_bench
 
@@ -389,9 +524,12 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "validate": _cmd_validate,
     "value": _cmd_value,
     "check-quote": _cmd_check_quote,
+    "explain": _cmd_explain,
     "demo": _cmd_demo,
     "simulate": _cmd_simulate,
     "backtest": _cmd_backtest,
+    "generalize": _cmd_generalize,
+    "config": _cmd_config,
     "bench": _cmd_bench,
 }
 

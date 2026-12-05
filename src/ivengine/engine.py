@@ -634,6 +634,12 @@ def check_quote(
         eay = float(np.expm1(f * np.log1p(res.yields[0] / f)))
         quote_spread = eay - float(row["curve_eay"])
     s_hat, sig = float(row["spread"]), float(row["sigma_hat"])
+    if not cfg.uncertainty.enabled:
+        # No calibration exists without the uncertainty layer: no p-value can be given.
+        nan = float("nan")
+        return QuoteCheck(
+            isin, t, float(clean_price), quote_spread, s_hat, sig, nan, nan, "", 0, "unavailable"
+        )
     cal = _calibrator(est, method).calibration_at(day_key(t))
     gc = cal.groups[str(row["calib_group"])]
     # Devolatilised score, comparable with the (devolatilised) calibration scores.

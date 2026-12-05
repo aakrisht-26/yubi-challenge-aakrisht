@@ -113,8 +113,14 @@ def build_observations(
         yields[idx[good]] = res.yields[good]
         status[idx[~good]] = "no_yield"
     freq = np.array([bonds[i].freq for i in isins], dtype=np.float64)
-    with np.errstate(invalid="ignore"):
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
         eay = np.expm1(freq * np.log1p(yields / np.maximum(freq, 1.0)))
+    # A price so extreme that its effective annual yield is not a finite number above -1 (a
+    # yield at the bottom of its domain, or one whose compounding overflows) carries no usable
+    # spread: treat it like a price without a yield.
+    unusable = (status == "ok") & ~(np.isfinite(eay) & (eay > -1.0))
+    status[unusable] = "no_yield"
+    eay[unusable] = np.nan
     spread = eay - curve_eay
     notional = out["notional"].to_numpy(dtype=np.float64)
     price = out["clean_price"].to_numpy(dtype=np.float64)

@@ -17,6 +17,8 @@ flowchart BT
     uncertainty --> config
     engine["engine.py"] --> models
     engine --> uncertainty
+    explain["explain.py"] --> engine
+    overrides["overrides.py"] --> config
     sim["sim"] --> data
     backtest["backtest"] --> engine
     backtest --> sim
@@ -25,10 +27,13 @@ flowchart BT
     bench["bench"] --> backtest
     cli["cli.py"] --> report
     cli --> bench
+    cli --> explain
+    cli --> overrides
 ```
 
-The engine side is `bondmath`, `curves`, `data`, `models`, `uncertainty` and `engine.py`. Its
-rules:
+The engine side is `bondmath`, `curves`, `data`, `models`, `uncertainty`, `engine.py`,
+`config.py`, `flags.py`, `overrides.py` (the `--set` parser) and `explain.py` (the decomposition
+behind `ivengine explain`). Its rules:
 
 | rule | why | enforced by |
 | --- | --- | --- |
@@ -37,8 +42,9 @@ rules:
 | only `sim` (which writes it) and `backtest` (which reads it) refer to the ground-truth folder | no valuation path can read fair values | `tests/architecture/test_layering.py::test_only_sim_and_backtest_refer_to_the_truth_folder` |
 | every configurable number lives in `config.py` | no hidden constants; one config hash identifies a run's methodology | review; `summary.json` records the config sha256 |
 
-Above the engine: `backtest` evaluates the engine against the simulator, `report` writes output
-files and runs the demo, `bench` measures latency, and `cli.py` exposes all of them.
+Above the engine: `backtest` evaluates the engine against the simulator (including the
+generalization study, `backtest/generalization.py`), `report` writes output files and runs the
+demo, `bench` measures latency, and `cli.py` exposes all of them.
 `tests/architecture/test_docs.py` checks the SUBMISSION.md template and word limit.
 
 ## Data flow of one valuation
