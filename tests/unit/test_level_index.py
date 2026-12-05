@@ -20,9 +20,9 @@ ON = EngineConfig()
 OFF = dataclasses.replace(ON, level_index=dataclasses.replace(ON.level_index, enabled=False))
 
 
-def _jump_market(jump: float = JUMP) -> MiniMarket:
+def _jump_market(jump: float = JUMP, noise: float = 0.0003) -> MiniMarket:
     """Every trade from JUMP_DAY on has its spread scaled by (1 + jump)."""
-    mm = standard_market(n_issuers=30, n_days=60, seed=7, trade_prob=0.5)
+    mm = standard_market(n_issuers=30, n_days=60, seed=7, trade_prob=0.5, noise=noise)
     t0 = mm.quote_days[JUMP_DAY]
     for t in mm.trades:
         if t.date >= t0 and t.spread is not None:
@@ -71,6 +71,21 @@ def test_valuations_of_non_traded_bonds_absorb_a_common_jump_on_the_same_day() -
     est = engine.estimator_for(mm.market(), ON)
     k0, k1 = day_key(mm.quote_days[JUMP_DAY - 1]), day_key(mm.quote_days[JUMP_DAY])
     assert est.level_at(k1) / est.level_at(k0) - 1 == pytest.approx(JUMP, abs=0.1)
+
+
+def test_noise_free_jump_is_measured_exactly_and_shrunk_by_its_formula() -> None:
+    # Exact prints: the day's raw weighted median return equals the jump up to the previous
+    # fit's own error, and the index moves by exactly that median times n_eff / (n_eff + kappa).
+    mm = _jump_market(noise=0.0)
+    est = engine.estimator_for(mm.market(), ON)
+    k0, k1 = day_key(mm.quote_days[JUMP_DAY - 1]), day_key(mm.quote_days[JUMP_DAY])
+    est.level_at(k1)
+    ret = est.level_returns[k1]
+    kappa = ON.level_index.kappa
+    raw = ret.global_return * (ret.n_eff + kappa) / ret.n_eff
+    assert raw == pytest.approx(JUMP, abs=0.005)
+    assert est.level_at(k1) / est.level_at(k0) - 1 == pytest.approx(ret.global_return, rel=1e-12)
+    assert ret.n_eff > 15
 
 
 def test_a_single_fat_finger_print_cannot_move_the_index() -> None:
@@ -158,9 +173,11 @@ GLOBAL_ONLY = dataclasses.replace(
 
 
 def _band_market(
-    moves: dict[str, float], ratings: tuple[str, ...] = tuple(BAND_MOVE)
+    moves: dict[str, float], ratings: tuple[str, ...] = tuple(BAND_MOVE), noise: float = 0.0003
 ) -> MiniMarket:
-    mm = standard_market(n_issuers=48, n_days=60, seed=7, trade_prob=0.5, ratings=ratings)
+    mm = standard_market(
+        n_issuers=48, n_days=60, seed=7, trade_prob=0.5, ratings=ratings, noise=noise
+    )
     rating = {i: r for i, _, r in mm.ratings}
     issuer = {s.isin: s.issuer for s in mm.specs}
     t0 = mm.quote_days[JUMP_DAY]
@@ -217,6 +234,24 @@ def test_each_rating_band_absorbs_its_own_jump() -> None:
     assert banded["AAA"] - banded["BBB"] > 0.12
     assert abs(single["AAA"] - single["BBB"]) < 0.08
     assert abs(banded["AAA"] - 0.8) < abs(single["AAA"] - 0.8)
+
+
+def test_noise_free_band_moves_are_measured_exactly() -> None:
+    # Exact prints: each band's raw median return equals its own move (bands AAA-AA, A, BBB) to
+    # within the previous fit's error, and the band return is the global return plus the shrunk
+    # band deviation n_b / (n_b + kappa_band).
+    mm = _band_market(BAND_MOVE, noise=0.0)
+    est = engine.estimator_for(mm.market(), ON)
+    k1 = day_key(mm.quote_days[JUMP_DAY])
+    est.level_at(k1)
+    ret = est.level_returns[k1]
+    kb = ON.level_index.kappa if ON.level_index.kappa_band is None else ON.level_index.kappa_band
+    g = ret.global_return
+    for b, move in enumerate((0.8, 0.7, 0.6)):
+        nb = ret.band_n[b]
+        assert nb > 10, b
+        raw = g + (ret.band_returns[b] - g) * (nb + kb) / nb
+        assert raw == pytest.approx(move, abs=0.005), b
 
 
 def test_an_empty_band_follows_the_global_index() -> None:

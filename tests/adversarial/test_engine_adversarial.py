@@ -57,13 +57,28 @@ def test_single_bond_universe() -> None:
 
 
 def test_defaulted_issuer_is_flagged_and_still_valued_monotonically() -> None:
+    # The issuer keeps trading at its old level on both bonds after the D rating, so its prints
+    # corroborate each other and enter the fit; the surface must stay monotone in rating at the
+    # bond's own sector, seniority and tenor.
     mm = standard_market()
     mm.ratings.append(("ISS000", mm.quote_days[-5], "D"))
-    f = engine.value(mm.quote_days[-1], mm.market(), method="hier").frame
+    md = mm.market()
+    t = mm.quote_days[-1]
+    f = engine.value(t, md, method="hier").frame
     d_rows = f[f["issuer_id"] == "ISS000"]
     assert d_rows["flags"].str.contains(flags.DEFAULTED).all()
     assert np.isfinite(d_rows["spread"]).all()
-    assert d_rows["surface"].min() >= f[f["rating"] == "A"]["surface"].max() - 1e-12
+    est = engine.estimator_for(md, engine.EngineConfig())
+    surface = est.fit_at(t.toordinal()).surface
+    assert surface is not None
+    ords = np.arange(1, engine.D_ORDINAL + 1, dtype=np.int64)
+    for isin, lt in zip(d_rows["isin"], np.log1p(d_rows["tenor_years"]), strict=True):
+        b = est.bond_index[isin]
+        sec = np.full(ords.size, est.bond_sector[b])
+        sen = np.full(ords.size, est.bond_seniority[b])
+        curve = surface.value(ords, sec, sen, np.full(ords.size, lt))
+        assert np.all(np.diff(curve) >= -1e-12)
+        assert float(d_rows.loc[d_rows["isin"] == isin, "surface"].iloc[0]) == curve[-1]
 
 
 def test_extreme_prices_do_not_crash_and_are_contained() -> None:

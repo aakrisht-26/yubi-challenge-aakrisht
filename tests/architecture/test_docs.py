@@ -9,6 +9,10 @@ ROOT = Path(__file__).resolve().parents[2]
 SUBMISSION = ROOT / "SUBMISSION.md"
 README = ROOT / "README.md"
 MAX_WORDS = 800
+"""The PDF's limit. It does not say how words are counted, so SUBMISSION.md keeps a margin under
+both counts below."""
+MAX_TOKENS_WITH_TEXT = 760
+MAX_WHITESPACE_TOKENS = 780
 
 HEADER_FIELDS = (
     "Submission Header:",
@@ -40,8 +44,11 @@ def test_word_count_rule_counts_table_cells_and_skips_pure_punctuation() -> None
     assert word_count(text) == 6  # a, b, x, y, 1.5, `value()`
 
 
-def test_submission_is_within_the_word_limit() -> None:
-    assert word_count(SUBMISSION.read_text(encoding="utf-8")) <= MAX_WORDS
+def test_submission_is_within_the_word_limit_by_either_count() -> None:
+    text = SUBMISSION.read_text(encoding="utf-8")
+    assert word_count(text) <= MAX_TOKENS_WITH_TEXT < MAX_WORDS
+    # Plain whitespace splitting, as `wc -w` counts: table pipes and bullet dashes included.
+    assert len(text.split()) <= MAX_WHITESPACE_TOKENS < MAX_WORDS
 
 
 def test_submission_has_every_header_field_in_order_with_a_value() -> None:

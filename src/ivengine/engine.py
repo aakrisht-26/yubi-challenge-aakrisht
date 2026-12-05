@@ -347,6 +347,12 @@ def value(
     )
     comps = _components(est, fit, bonds, ords, lt, d, last_rows, _dynamics(est, fit))
     flag_sets = _base_flags(est, fit, bonds, ords, staleness, lookup.flags)
+    pending, absorbed = est.outlier_status(key)
+    for f_set, k in zip(flag_sets, est.bond_issuer[bonds].tolist(), strict=True):
+        if k in pending:
+            f_set.add(fl.OUTLIER_PENDING)
+        if k in absorbed:
+            f_set.add(fl.REPRICING_ABSORBED)
     spread, price = _method_spreads(est, fit, method, bonds, ords, tau, comps, last_rows, flag_sets)
     if lookup.curve is None:
         curve_eay = np.full(len(bonds), np.nan)
@@ -403,7 +409,12 @@ def value(
         "residual_method": est.cfg.residual.method,
         "rho_pairs": fit.n_pairs,
         "window_observations": fit.n_window,
-        "outliers_stage_b": [o for o in est.outliers if o.date <= t],
+        "outliers_stage_b": [
+            o for o in est.outliers if o.date <= t and est.o_clean_from[o.row] > key
+        ],
+        "outliers_confirmed": [
+            o for o in est.outliers if o.date <= t and est.o_clean_from[o.row] <= key
+        ],
         "intraday_outliers": int(
             0
             if est.observations is None
@@ -455,8 +466,7 @@ def _holdout_core(est: Estimator, key: int, method: str) -> pd.DataFrame:
     t = dt.date.fromordinal(key)
     d = business_day(t)
     est.fit_at(key)
-    rows = est._rows_on(key)
-    rows = rows[est.o_clean[rows]]
+    rows = est.clean_rows_on(key)
     if rows.size == 0:
         out = pd.DataFrame(columns=HOLDOUT_COLUMNS)
         est.holdout_cache[(method, key)] = out
@@ -477,7 +487,11 @@ def _holdout_core(est: Estimator, key: int, method: str) -> pd.DataFrame:
         bonds = est.o_bond[sel]
         ords = est.o_ord[sel]
         tau = est.o_tenor[sel]
-        prev_rows = est.o_prev[sel]
+        # The bond's previous observation valid before this day: a confirmation made on this day
+        # may rest on the held-out observation itself.
+        prev_rows = np.array(
+            [est.last_clean_row(int(b), key, strictly_before=True) for b in bonds], dtype=np.int64
+        )
         staleness = np.where(prev_rows >= 0, d - _gather(est.o_bd, prev_rows), np.nan).astype(
             np.float64
         )

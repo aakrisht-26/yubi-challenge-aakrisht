@@ -37,6 +37,9 @@ def test_every_variant_changes_only_what_it_names() -> None:
     semi = variant("semiannual_30360").sim(base).bonds
     assert semi.freq_weights[1] == 0.75
     assert variant("universe_4000").sim(base).issuers.count > 1000
+    rep = variant("issuer_repricing").sim(base).events
+    assert rep.repricing_days and len(rep.repricing_days) == len(rep.repricing_sizes)
+    assert rep.downgrade_intensity == rep.upgrade_intensity == 0.0
     assert set(UNSEEN_SECTORS) == set(SECTORS)
     assert not set(UNSEEN_SECTORS.values()) & set(SECTORS)
     with pytest.raises(ValueError, match="unknown variant"):
@@ -62,6 +65,7 @@ def test_small_study_runs_end_to_end(tmp_path: Path) -> None:
             "unseen_sectors_low_ratings",
             "short_history",
             "short_history_control",
+            "issuer_repricing",
         ),
         seeds=(31001,),
         backtest=dataclasses.replace(BacktestConfig(), start_day=60, bootstrap_reps=100),
@@ -91,6 +95,11 @@ def test_small_study_runs_end_to_end(tmp_path: Path) -> None:
     assert study["variants"] == list(cfg.variants)
     seeds = pd.read_csv(tmp_path / "seeds.csv")
     assert len(seeds) == len(cfg.variants)
+    # The 100-day market holds the repricings of days 60 and 90; each is followed at every
+    # offset that fits in the market.
+    ev = pd.read_csv(tmp_path / "repricing_events.csv")
+    assert set(ev["event_date"]) and set(ev["offset"]) <= {0, 2, 5, 10, 20, 40}
+    assert (ev["bonds"] > 0).all() and ev["fair_mae_bp"].notna().all()
 
 
 def test_cli_generalize_rejects_an_unknown_variant(capsys: pytest.CaptureFixture[str]) -> None:

@@ -196,6 +196,8 @@ def config_problems(cfg: EngineConfig) -> list[str]:
         nonneg = name.endswith("_bp") or name.startswith("kappa")
         if nonneg and isinstance(value, (int, float)) and value < 0:
             out.append(f"{path} must be >= 0 (got {value})")
+    if not 0 < cfg.observations.outlier_confirm_ratio <= 1:
+        out.append("observations.outlier_confirm_ratio must be in (0, 1]")
     u = cfg.uncertainty
     if not u.levels or not all(0 < x < 1 for x in u.levels):
         out.append("uncertainty.levels must be in (0, 1)")

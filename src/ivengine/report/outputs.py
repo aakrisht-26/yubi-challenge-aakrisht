@@ -98,6 +98,7 @@ def export_frame(v: Valuations, levels: tuple[float, ...]) -> pd.DataFrame:
 def _diagnostics(v: Valuations) -> dict[str, Any]:
     d = dict(v.diagnostics)
     d["outliers_stage_b"] = len(d.get("outliers_stage_b", []))
+    d["outliers_confirmed"] = len(d.get("outliers_confirmed", []))
     d["curve_quote_date"] = (
         None if d.get("curve_quote_date") is None else str(d["curve_quote_date"])
     )

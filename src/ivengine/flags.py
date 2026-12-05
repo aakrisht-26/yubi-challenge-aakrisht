@@ -28,6 +28,16 @@ RHO_DEFAULT = "RHO_DEFAULT"
 """Too few same-bond observation pairs to estimate the residual decay; default used."""
 FALLBACK_MATRIX = "FALLBACK_MATRIX"
 """A carry-forward baseline had no observation for the bond and used the matrix instead."""
+OUTLIER_PENDING = "OUTLIER_PENDING"
+"""The issuer has stage (b) outlier candidates in the corroboration window that no other
+observation has confirmed yet: they are left out of the fit, so a real repricing may not be in
+the value yet."""
+REPRICING_ABSORBED = "REPRICING_ABSORBED"
+"""A stage (b) candidate of the issuer was confirmed by another observation within the
+corroboration window and entered the fit: the issuer repriced recently."""
+INTERVAL_BOUND_INVALID = "INTERVAL_BOUND_INVALID"
+"""A finite spread bound maps to an effective annual yield at or below -100%, so that yield
+and price bound are NaN."""
 
 GROUP_POOLED = "GROUP_POOLED"
 """The bond's staleness group had too few calibration scores; the pooled set was used."""
@@ -49,9 +59,12 @@ ALL_FLAGS: tuple[str, ...] = (
     NO_MARKET_DATA,
     RHO_DEFAULT,
     FALLBACK_MATRIX,
+    OUTLIER_PENDING,
+    REPRICING_ABSORBED,
     GROUP_POOLED,
     INSUFFICIENT_CALIBRATION,
     ALPHA_CLIPPED,
+    INTERVAL_BOUND_INVALID,
 )
 
 
@@ -76,6 +89,13 @@ MEANINGS: dict[str, str] = {
     RHO_DEFAULT: "too few repeat trades to estimate how fast a bond's residual decays; the "
     "configured default decay is used",
     FALLBACK_MATRIX: "a carry-forward baseline had no trade for this bond and used the matrix",
+    OUTLIER_PENDING: "a recent trade of this issuer was far from the model and nothing has "
+    "confirmed it yet; it is kept out of the fit until another trade of the issuer moves the "
+    "same way, so the value may lag a real repricing",
+    REPRICING_ABSORBED: "a recent trade of this issuer was far from the model, another trade of "
+    "the issuer confirmed the move, and both now count as a repricing in the fit",
+    INTERVAL_BOUND_INVALID: "an interval bound implies a yield of -100% or less, so that yield "
+    "and price bound are not shown",
     GROUP_POOLED: "the bond's staleness group had too few calibration scores; the pooled set "
     "of all groups was used",
     INSUFFICIENT_CALIBRATION: "too few calibration scores for a finite quantile, so the "

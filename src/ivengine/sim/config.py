@@ -167,6 +167,13 @@ class EventConfig:
     credit_stress_day: int = 190
     credit_stress_size: float = 0.0060
     """Added to the common credit factor on that day; decays with ``factor_phi``."""
+    repricing_days: tuple[int, ...] = ()
+    repricing_sizes: tuple[float, ...] = ()
+    """Issuer repricings with no rating action: on business day ``repricing_days[i]`` one issuer's
+    spread moves by ``repricing_sizes[i]`` and stays there (a persistent shift of every later
+    day). Issuers are drawn from their own random stream among issuers with at least two bonds,
+    distinct per event; a downward move goes to an issuer rated A or worse at the start, so the
+    spread stays above the floor. Empty: no repricings."""
 
 
 @dataclass(frozen=True)
@@ -233,6 +240,7 @@ SCENARIOS: tuple[str, ...] = (
     "liquidity_drought",
     "dirty_data",
     "downgrade_wave",
+    "issuer_repricing",
 )
 
 
@@ -240,6 +248,9 @@ RATE_SHOCK_SIZE = 0.0150
 """rate_shock preset: one +150 bp move of the curve level."""
 CREDIT_STRESS_MULTIPLE = 3.0
 """credit_stress preset: a credit factor jump this many times the baseline one."""
+REPRICING_DAYS: tuple[int, ...] = (60, 90, 120, 150, 180, 210)
+REPRICING_SIZES: tuple[float, ...] = (0.0150, -0.0100, 0.0250, 0.0080, -0.0060, 0.0120)
+"""issuer_repricing preset: six issuer-specific spread moves, up and down, from 60 to 250 bp."""
 
 
 def scenario_config(name: str, base: SimConfig | None = None) -> SimConfig:
@@ -289,4 +300,6 @@ def scenario_config(name: str, base: SimConfig | None = None) -> SimConfig:
         )
     if name == "downgrade_wave":
         return r(calm, events=r(e, downgrade_intensity=5 * cfg.events.downgrade_intensity))
+    if name == "issuer_repricing":
+        return r(calm, events=r(e, repricing_days=REPRICING_DAYS, repricing_sizes=REPRICING_SIZES))
     raise ValueError(f"unknown scenario {name!r}; choose one of: {', '.join(SCENARIOS)}")

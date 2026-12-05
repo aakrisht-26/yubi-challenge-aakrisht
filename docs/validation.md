@@ -5,13 +5,14 @@ docs/methodology.md sections 6.1 (level index and rating bands), 13.3 (calibrati
 (volatility filter), 14 (backtest) and 15 (benchmarks). Every number below comes from
 
     uv run ivengine backtest --jobs 6 --out out/backtest
+    uv run ivengine bench --out out/bench
 
-run on the commit that added this file, with the laptop on AC power and nothing else running.
-The "Step 05b" columns come from the same command run on the Step 05b code (commit 1a8e663),
-re-run for this comparison; it reproduced the published Step 05b figures exactly. The output is
-deterministic: the same commit gives byte-identical metrics.json and CSV files for any `--jobs`.
-The benchmark tables at the end are from the Step 05b bench run; Step 06b did not change the
-performance-relevant code paths except the extended calibration window.
+run on the Step 07c code with the laptop on mains power and nothing else running, and is written
+into the tables by `uv run python tools/render_docs.py` (README, "Regenerating the numbers"). The
+output is deterministic: the same commit gives byte-identical metrics.json and CSV files for any
+`--jobs`. The sections "Acceptance checks (Step 06b)", "Findings (Step 06b)" and "Step 05b vs
+Step 06b" are kept as the record of that step; their numbers come from the Step 06b run and are
+not re-rendered.
 
 CI note: from Step 06 until commit efa6f58 the combined-coverage gate (95%) could not fail, because
 its output went through `tee` without `pipefail`. Combined coverage was 97% on every merged commit
@@ -28,7 +29,47 @@ The criteria were set before the evaluation runs. No parameter was tuned on eval
 | overall coverage per level | no regression | baseline 90% 0.898 -> 0.900, calm 0.901 -> 0.902; every level in every scenario within 0.012 of its Step 05b value: met |
 | hold-out MAE | no regression beyond noise | baseline -0.04 bp (paired DM p 0.78), credit_stress 7.79 -> 7.57 bp; but calm +0.12 bp (p < 0.001), liquidity_drought +0.39 bp (p < 0.001), downgrade_wave +0.16 bp (p < 0.001): not met; accepted as the documented trade-off of the band indices, kappa_band = 5 kept (finding 4) |
 
-## Findings
+## Step 07c: fixes from the independent review
+
+Step 07c changed the engine in two ways that can move these numbers: stage (b) outlier
+corroboration (methodology section 4) and the hold-out residual dynamics taken from the last
+observation day (no effect on the backtest, which values every observation day in order; the new
+code with corroboration switched off reproduces the Step 07b predictions exactly). It also added
+the issuer_repricing scenario. The issuer_repricing scenario on seed 20261206 and the review's
+reproduction were used to develop the corroboration rules, so the issuer_repricing row below is
+development data; the evidence for the rules is the generalization study on unseen seeds
+(docs/generalization.md).
+
+- 90% coverage moved by +0.002 to +0.004 in six scenarios and by -0.001 in liquidity_drought;
+  every day-bootstrap interval still contains 0.90. Fair-value coverage rose in every scenario.
+- Hold-out MAE changed by less than noise in calm, rate_shock, credit_stress and
+  liquidity_drought (paired p 0.15 to 0.78), improved slightly in baseline and downgrade_wave
+  (-0.03 and -0.04 bp a day, p 0.006 and 0.005), and got worse in dirty_data (+0.20 bp a day,
+  p 0.043; fair MAE 7.36 to 7.90 bp). dirty_data has ten times the error rate: there two pairs of
+  same-direction errors on single bonds confirmed each other and entered the fit as repricings
+  (methodology section 4, limits). This is the measured cost of accepting corroborated prints.
+- Fair-value MAE fell in liquidity_drought (13.00 to 11.57 bp), where rejected real prints were
+  most costly.
+- hier still beats last_spread in all 8 scenarios.
+
+Main (Step 07b code) / Step 07c, seed 20261206, hier; the paired column is the mean over the 190
+evaluation days of the Step 07c daily hold-out MAE minus the Step 07b one, with its
+Diebold-Mariano p-value. issuer_repricing is new in Step 07c.
+
+<!-- BEGIN GENERATED: before_after -->
+| scenario | hold-out MAE bp | fair MAE bp | 90% cov | 90% day-bootstrap | fair 90% cov | MAE minus last_spread bp | hold-outs | paired daily MAE change bp | DM p |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| baseline | 6.76 / 6.73 | 7.89 / 7.71 | 0.900 / 0.904 | [0.888, 0.910] / [0.892, 0.914] | 0.949 / 0.954 | -3.77 / -3.81 | 4982 / 4981 | -0.031 | 0.006 |
+| calm | 6.46 / 6.46 | 7.09 / 7.11 | 0.902 / 0.905 | [0.894, 0.910] / [0.896, 0.913] | 0.945 / 0.949 | -1.37 / -1.45 | 4925 / 4925 | +0.003 | 0.782 |
+| rate_shock | 6.47 / 6.47 | 7.09 / 7.11 | 0.903 / 0.905 | [0.894, 0.910] / [0.896, 0.913] | 0.945 / 0.949 | -1.37 / -1.45 | 4925 / 4925 | +0.004 | 0.717 |
+| credit_stress | 7.57 / 7.77 | 10.17 / 10.05 | 0.903 / 0.906 | [0.883, 0.923] / [0.885, 0.926] | 0.944 / 0.949 | -10.82 / -10.74 | 4921 / 4922 | +0.160 | 0.145 |
+| liquidity_drought | 8.70 / 8.64 | 13.00 / 11.57 | 0.903 / 0.902 | [0.884, 0.921] / [0.882, 0.921] | 0.909 / 0.918 | -1.52 / -1.92 | 1341 / 1342 | -0.060 | 0.335 |
+| dirty_data | 7.15 / 7.32 | 7.36 / 7.90 | 0.900 / 0.903 | [0.892, 0.909] / [0.893, 0.913] | 0.938 / 0.945 | -1.29 / -1.21 | 4860 / 4860 | +0.196 | 0.043 |
+| downgrade_wave | 6.61 / 6.57 | 7.88 / 7.85 | 0.901 / 0.904 | [0.890, 0.912] / [0.892, 0.916] | 0.929 / 0.932 | -1.72 / -1.76 | 4927 / 4926 | -0.043 | 0.005 |
+| issuer_repricing | - / 6.88 | - / 7.76 | - / 0.904 | - / [0.894, 0.913] | - / 0.952 | - / -1.34 | - / 4922 | - | - |
+<!-- END GENERATED: before_after -->
+
+## Findings (Step 06b)
 
 1. **The illiquid groups are now calibrated.**
    - Baseline 90% coverage: >60 days 0.819 -> 0.932 and never traded 0.841 -> 0.915; merged
@@ -155,494 +196,574 @@ The criteria were set before the evaluation runs. No parameter was tuned on eval
 | baseline | hold-out | 4975 | -0.041 [-0.195, +0.084] | -0.28 | 0.781 |
 | baseline | fair | 68756 | -0.975 [-1.413, -0.574] | -4.78 | 0.000 |
 
-## Tables (Step 06b)
+## Tables (Step 07c)
+
 
 ### Scenarios (seed 20261206, hier, evaluation days 70-259)
 
+<!-- BEGIN GENERATED: scenarios -->
 | scenario | hold-out MAE bp | fair MAE bp | n | 90% cov | Wilson 95% | day-bootstrap 95% | Kupiec p | day-clustered p | hold-out 90% spread width bp, mean / median | live 90% yield width bp, mean / median | fair 90% cov |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| baseline | 6.76 | 7.89 | 4982 | 0.900 | [0.891, 0.908] | [0.888, 0.910] | 0.932 | 0.950 | 28.6 / 25.7 | 36.9 / 36.7 | 0.949 |
-| calm | 6.46 | 7.09 | 4925 | 0.902 | [0.894, 0.910] | [0.894, 0.910] | 0.584 | 0.568 | 27.4 / 25.0 | 34.1 / 34.1 | 0.945 |
-| rate_shock | 6.47 | 7.09 | 4925 | 0.903 | [0.894, 0.911] | [0.894, 0.910] | 0.551 | 0.544 | 27.4 / 25.0 | 34.1 / 34.0 | 0.945 |
-| credit_stress | 7.57 | 10.17 | 4921 | 0.903 | [0.895, 0.911] | [0.883, 0.923] | 0.414 | 0.718 | 35.2 / 26.2 | 45.2 / 36.5 | 0.944 |
-| liquidity_drought | 8.70 | 13.00 | 1341 | 0.903 | [0.886, 0.918] | [0.884, 0.921] | 0.708 | 0.747 | 36.8 / 34.4 | 48.8 / 46.5 | 0.909 |
-| dirty_data | 7.15 | 7.36 | 4860 | 0.900 | [0.891, 0.908] | [0.892, 0.909] | 0.962 | 0.963 | 29.4 / 27.3 | 34.8 / 33.5 | 0.938 |
-| downgrade_wave | 6.61 | 7.88 | 4927 | 0.901 | [0.892, 0.909] | [0.890, 0.912] | 0.823 | 0.860 | 28.0 / 25.9 | 35.9 / 35.4 | 0.929 |
+| baseline | 6.73 | 7.71 | 4981 | 0.904 | [0.895, 0.912] | [0.892, 0.914] | 0.390 | 0.526 | 28.7 / 25.7 | 38.0 / 36.7 | 0.954 |
+| calm | 6.46 | 7.11 | 4925 | 0.905 | [0.896, 0.912] | [0.896, 0.913] | 0.282 | 0.284 | 27.6 / 25.1 | 34.9 / 34.7 | 0.949 |
+| rate_shock | 6.47 | 7.11 | 4925 | 0.905 | [0.896, 0.913] | [0.896, 0.913] | 0.241 | 0.235 | 27.7 / 25.1 | 34.8 / 34.7 | 0.949 |
+| credit_stress | 7.77 | 10.05 | 4922 | 0.906 | [0.897, 0.913] | [0.885, 0.926] | 0.193 | 0.574 | 36.7 / 27.1 | 47.5 / 38.0 | 0.949 |
+| liquidity_drought | 8.64 | 11.57 | 1342 | 0.902 | [0.885, 0.916] | [0.882, 0.921] | 0.841 | 0.867 | 37.5 / 34.2 | 49.7 / 48.2 | 0.918 |
+| dirty_data | 7.32 | 7.90 | 4860 | 0.903 | [0.895, 0.911] | [0.893, 0.913] | 0.442 | 0.494 | 30.9 / 27.4 | 38.9 / 35.9 | 0.945 |
+| downgrade_wave | 6.57 | 7.85 | 4926 | 0.904 | [0.895, 0.912] | [0.892, 0.916] | 0.374 | 0.521 | 28.1 / 26.1 | 36.6 / 35.2 | 0.932 |
+| issuer_repricing | 6.88 | 7.76 | 4922 | 0.904 | [0.896, 0.912] | [0.894, 0.913] | 0.334 | 0.397 | 30.0 / 26.3 | 38.9 / 37.1 | 0.952 |
+<!-- END GENERATED: scenarios -->
 
 ### Without the level index and without the volatility filter (hier)
 
+<!-- BEGIN GENERATED: filters -->
 | scenario | MAE bp: full / no level index | 90% cov: full / no level index | live 90% yield width mean bp: full / no level index | 90% cov / Kupiec p, no vol filter |
 | --- | --- | --- | --- | --- |
-| baseline | 6.76 / 8.65 | 0.900 / 0.905 | 36.9 / 66.4 | 0.899 / 0.821 |
-| rate_shock | 6.47 / 6.89 | 0.903 / 0.903 | 34.1 / 38.0 | 0.899 / 0.906 |
-| credit_stress | 7.57 / 16.89 | 0.903 / 0.915 | 45.2 / 234.6 | 0.906 / 0.149 |
+| baseline | 6.73 / 8.71 | 0.904 / 0.906 | 38.0 / 66.4 | 0.899 / 0.854 |
+| rate_shock | 6.47 / 6.88 | 0.905 / 0.905 | 34.8 / 38.2 | 0.898 / 0.722 |
+| credit_stress | 7.77 / 17.77 | 0.906 / 0.917 | 47.5 / 231.5 | 0.910 / 0.020 |
+<!-- END GENERATED: filters -->
 
 ### Hold-out coverage per level (hier)
 
+<!-- BEGIN GENERATED: coverage_levels -->
 | scenario | level | n | coverage | Wilson 95% | day-bootstrap 95% | day-clustered p | spread width bp, mean / median | Winkler bp, mean |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| baseline | 0.50 | 4982 | 0.502 | [0.489, 0.516] | [0.484, 0.521] | 0.801 | 10.6 / 9.7 | 22.0 |
-| baseline | 0.80 | 4982 | 0.799 | [0.788, 0.810] | [0.785, 0.813] | 0.943 | 21.4 / 19.2 | 31.9 |
-| baseline | 0.90 | 4982 | 0.900 | [0.891, 0.908] | [0.888, 0.910] | 0.950 | 28.6 / 25.7 | 39.2 |
-| baseline | 0.95 | 4982 | 0.952 | [0.946, 0.958] | [0.944, 0.960] | 0.544 | 36.0 / 31.8 | 47.0 |
-| baseline | 0.99 | 4982 | 0.991 | [0.988, 0.993] | [0.988, 0.993] | 0.548 | 55.0 / 48.8 | 69.5 |
-| calm | 0.50 | 4925 | 0.500 | [0.486, 0.514] | [0.486, 0.516] | 0.967 | 10.4 / 9.5 | 21.0 |
-| calm | 0.80 | 4925 | 0.804 | [0.793, 0.815] | [0.794, 0.814] | 0.409 | 20.6 / 18.6 | 30.1 |
-| calm | 0.90 | 4925 | 0.902 | [0.894, 0.910] | [0.894, 0.910] | 0.568 | 27.4 / 25.0 | 36.8 |
-| calm | 0.95 | 4925 | 0.953 | [0.947, 0.958] | [0.947, 0.959] | 0.355 | 34.6 / 31.3 | 43.8 |
-| calm | 0.99 | 4925 | 0.991 | [0.988, 0.993] | [0.987, 0.994] | 0.681 | 49.2 / 44.4 | 64.7 |
-| rate_shock | 0.50 | 4925 | 0.500 | [0.486, 0.514] | [0.485, 0.515] | 0.989 | 10.4 / 9.5 | 21.0 |
-| rate_shock | 0.80 | 4925 | 0.804 | [0.793, 0.815] | [0.794, 0.814] | 0.402 | 20.6 / 18.6 | 30.1 |
-| rate_shock | 0.90 | 4925 | 0.903 | [0.894, 0.911] | [0.894, 0.910] | 0.544 | 27.4 / 25.0 | 36.9 |
-| rate_shock | 0.95 | 4925 | 0.953 | [0.947, 0.958] | [0.947, 0.959] | 0.355 | 34.7 / 31.3 | 43.9 |
-| rate_shock | 0.99 | 4925 | 0.991 | [0.988, 0.993] | [0.988, 0.993] | 0.673 | 49.3 / 44.4 | 65.4 |
-| credit_stress | 0.50 | 4921 | 0.511 | [0.497, 0.525] | [0.475, 0.549] | 0.523 | 12.6 / 9.6 | 24.9 |
-| credit_stress | 0.80 | 4921 | 0.807 | [0.796, 0.818] | [0.778, 0.837] | 0.604 | 25.7 / 18.9 | 38.2 |
-| credit_stress | 0.90 | 4921 | 0.903 | [0.895, 0.911] | [0.883, 0.923] | 0.718 | 35.2 / 26.2 | 49.3 |
-| credit_stress | 0.95 | 4921 | 0.953 | [0.947, 0.959] | [0.941, 0.964] | 0.557 | 46.0 / 34.3 | 62.6 |
-| credit_stress | 0.99 | 4921 | 0.990 | [0.986, 0.992] | [0.980, 0.996] | 0.929 | 99.8 / 56.0 | 139.2 |
-| liquidity_drought | 0.50 | 1341 | 0.486 | [0.460, 0.513] | [0.458, 0.515] | 0.362 | 14.2 / 13.9 | 27.8 |
-| liquidity_drought | 0.80 | 1341 | 0.797 | [0.775, 0.818] | [0.771, 0.822] | 0.825 | 27.3 / 26.1 | 39.7 |
-| liquidity_drought | 0.90 | 1341 | 0.903 | [0.886, 0.918] | [0.884, 0.921] | 0.747 | 36.8 / 34.4 | 47.8 |
-| liquidity_drought | 0.95 | 1341 | 0.949 | [0.935, 0.959] | [0.936, 0.960] | 0.812 | 46.9 / 43.9 | 56.5 |
-| liquidity_drought | 0.99 | 1341 | 0.987 | [0.980, 0.992] | [0.980, 0.993] | 0.417 | 63.4 / 60.8 | 72.3 |
-| dirty_data | 0.50 | 4860 | 0.498 | [0.484, 0.512] | [0.483, 0.513] | 0.759 | 11.2 / 10.3 | 23.5 |
-| dirty_data | 0.80 | 4860 | 0.800 | [0.788, 0.811] | [0.788, 0.811] | 0.944 | 21.9 / 20.3 | 34.7 |
-| dirty_data | 0.90 | 4860 | 0.900 | [0.891, 0.908] | [0.892, 0.909] | 0.963 | 29.4 / 27.3 | 44.5 |
-| dirty_data | 0.95 | 4860 | 0.952 | [0.946, 0.958] | [0.945, 0.959] | 0.510 | 38.4 / 35.4 | 56.4 |
-| dirty_data | 0.99 | 4860 | 0.993 | [0.990, 0.995] | [0.990, 0.995] | 0.062 | 82.0 / 79.3 | 108.6 |
-| downgrade_wave | 0.50 | 4927 | 0.504 | [0.490, 0.518] | [0.491, 0.519] | 0.528 | 10.8 / 9.7 | 21.5 |
-| downgrade_wave | 0.80 | 4927 | 0.799 | [0.788, 0.810] | [0.788, 0.812] | 0.905 | 20.7 / 18.6 | 30.8 |
-| downgrade_wave | 0.90 | 4927 | 0.901 | [0.892, 0.909] | [0.890, 0.912] | 0.860 | 28.0 / 25.9 | 37.8 |
-| downgrade_wave | 0.95 | 4927 | 0.951 | [0.945, 0.957] | [0.943, 0.959] | 0.748 | 34.6 / 31.8 | 44.9 |
-| downgrade_wave | 0.99 | 4927 | 0.990 | [0.987, 0.993] | [0.986, 0.994] | 0.895 | 52.6 / 50.1 | 64.3 |
+| baseline | 0.50 | 4981 | 0.505 | [0.491, 0.519] | [0.487, 0.523] | 0.603 | 10.6 / 9.8 | 21.9 |
+| baseline | 0.80 | 4981 | 0.801 | [0.789, 0.812] | [0.786, 0.814] | 0.929 | 21.5 / 19.2 | 31.8 |
+| baseline | 0.90 | 4981 | 0.904 | [0.895, 0.912] | [0.892, 0.914] | 0.526 | 28.7 / 25.7 | 39.1 |
+| baseline | 0.95 | 4981 | 0.955 | [0.948, 0.960] | [0.947, 0.961] | 0.218 | 36.1 / 31.8 | 46.8 |
+| baseline | 0.99 | 4981 | 0.991 | [0.988, 0.993] | [0.988, 0.994] | 0.519 | 55.8 / 48.7 | 70.5 |
+| calm | 0.50 | 4925 | 0.504 | [0.490, 0.518] | [0.489, 0.519] | 0.606 | 10.5 / 9.6 | 21.0 |
+| calm | 0.80 | 4925 | 0.805 | [0.793, 0.816] | [0.795, 0.815] | 0.357 | 20.8 / 18.8 | 30.1 |
+| calm | 0.90 | 4925 | 0.905 | [0.896, 0.912] | [0.896, 0.913] | 0.284 | 27.6 / 25.1 | 36.7 |
+| calm | 0.95 | 4925 | 0.954 | [0.948, 0.960] | [0.947, 0.961] | 0.237 | 34.9 / 31.6 | 43.8 |
+| calm | 0.99 | 4925 | 0.991 | [0.988, 0.994] | [0.988, 0.994] | 0.414 | 51.0 / 44.9 | 66.3 |
+| rate_shock | 0.50 | 4925 | 0.504 | [0.490, 0.518] | [0.490, 0.519] | 0.586 | 10.5 / 9.6 | 21.0 |
+| rate_shock | 0.80 | 4925 | 0.806 | [0.794, 0.816] | [0.796, 0.815] | 0.252 | 20.8 / 18.8 | 30.2 |
+| rate_shock | 0.90 | 4925 | 0.905 | [0.896, 0.913] | [0.896, 0.913] | 0.235 | 27.7 / 25.1 | 36.8 |
+| rate_shock | 0.95 | 4925 | 0.954 | [0.948, 0.960] | [0.947, 0.961] | 0.200 | 34.9 / 31.5 | 43.9 |
+| rate_shock | 0.99 | 4925 | 0.991 | [0.988, 0.994] | [0.988, 0.994] | 0.435 | 51.0 / 44.9 | 66.9 |
+| credit_stress | 0.50 | 4922 | 0.519 | [0.505, 0.533] | [0.480, 0.558] | 0.308 | 13.0 / 10.0 | 25.7 |
+| credit_stress | 0.80 | 4922 | 0.811 | [0.799, 0.821] | [0.780, 0.841] | 0.472 | 26.6 / 19.6 | 39.9 |
+| credit_stress | 0.90 | 4922 | 0.906 | [0.897, 0.913] | [0.885, 0.926] | 0.574 | 36.7 / 27.1 | 52.2 |
+| credit_stress | 0.95 | 4922 | 0.955 | [0.949, 0.961] | [0.942, 0.966] | 0.410 | 47.9 / 35.9 | 67.3 |
+| credit_stress | 0.99 | 4922 | 0.990 | [0.987, 0.992] | [0.981, 0.996] | 0.991 | 107.6 / 57.9 | 154.8 |
+| liquidity_drought | 0.50 | 1342 | 0.484 | [0.458, 0.511] | [0.455, 0.515] | 0.308 | 13.9 / 13.4 | 27.8 |
+| liquidity_drought | 0.80 | 1342 | 0.795 | [0.773, 0.816] | [0.769, 0.820] | 0.703 | 26.9 / 25.5 | 39.9 |
+| liquidity_drought | 0.90 | 1342 | 0.902 | [0.885, 0.916] | [0.882, 0.921] | 0.867 | 37.5 / 34.2 | 48.7 |
+| liquidity_drought | 0.95 | 1342 | 0.949 | [0.936, 0.960] | [0.936, 0.962] | 0.919 | 47.4 / 42.6 | 58.4 |
+| liquidity_drought | 0.99 | 1189 | 0.986 | [0.977, 0.991] | [0.978, 0.992] | 0.231 | 63.3 / 56.1 | 79.5 |
+| dirty_data | 0.50 | 4860 | 0.503 | [0.489, 0.517] | [0.483, 0.524] | 0.761 | 11.4 / 10.3 | 24.0 |
+| dirty_data | 0.80 | 4860 | 0.806 | [0.795, 0.817] | [0.791, 0.822] | 0.406 | 22.7 / 20.6 | 35.8 |
+| dirty_data | 0.90 | 4860 | 0.903 | [0.895, 0.911] | [0.893, 0.913] | 0.494 | 30.9 / 27.4 | 45.9 |
+| dirty_data | 0.95 | 4860 | 0.953 | [0.947, 0.959] | [0.946, 0.960] | 0.388 | 40.6 / 35.3 | 58.4 |
+| dirty_data | 0.99 | 4860 | 0.992 | [0.989, 0.994] | [0.988, 0.995] | 0.315 | 87.3 / 75.6 | 113.5 |
+| downgrade_wave | 0.50 | 4926 | 0.506 | [0.493, 0.520] | [0.493, 0.521] | 0.361 | 10.8 / 9.7 | 21.3 |
+| downgrade_wave | 0.80 | 4926 | 0.802 | [0.791, 0.813] | [0.790, 0.815] | 0.702 | 20.7 / 19.0 | 30.6 |
+| downgrade_wave | 0.90 | 4926 | 0.904 | [0.895, 0.912] | [0.892, 0.916] | 0.521 | 28.1 / 26.1 | 37.6 |
+| downgrade_wave | 0.95 | 4926 | 0.952 | [0.946, 0.958] | [0.944, 0.960] | 0.662 | 34.6 / 32.1 | 44.8 |
+| downgrade_wave | 0.99 | 4926 | 0.990 | [0.987, 0.993] | [0.986, 0.994] | 0.816 | 54.2 / 52.7 | 64.6 |
+| issuer_repricing | 0.50 | 4922 | 0.503 | [0.489, 0.517] | [0.488, 0.517] | 0.717 | 11.0 / 10.0 | 22.4 |
+| issuer_repricing | 0.80 | 4922 | 0.804 | [0.793, 0.815] | [0.792, 0.816] | 0.512 | 22.0 / 19.9 | 32.7 |
+| issuer_repricing | 0.90 | 4922 | 0.904 | [0.896, 0.912] | [0.894, 0.913] | 0.397 | 30.0 / 26.3 | 40.9 |
+| issuer_repricing | 0.95 | 4922 | 0.957 | [0.951, 0.962] | [0.950, 0.963] | 0.042 | 37.8 / 33.1 | 50.9 |
+| issuer_repricing | 0.99 | 4922 | 0.991 | [0.988, 0.994] | [0.989, 0.994] | 0.311 | 72.6 / 45.8 | 102.5 |
+<!-- END GENERATED: coverage_levels -->
 
 ### Flag counts (hier, live bond-days)
 
+<!-- BEGIN GENERATED: flags -->
 | scenario | flag: count |
 | --- | --- |
-| baseline | RATING_EXTRAPOLATED:202, NEVER_TRADED:18205, STALE:19118, SPARSE_BUCKET:1642, GROUP_POOLED:2302 |
-| calm | RATING_EXTRAPOLATED:190, NEVER_TRADED:18506, STALE:19622, SPARSE_BUCKET:781, GROUP_POOLED:3218 |
-| rate_shock | RATING_EXTRAPOLATED:190, NEVER_TRADED:18506, STALE:19622, SPARSE_BUCKET:781, GROUP_POOLED:3218 |
-| credit_stress | RATING_EXTRAPOLATED:307, NEVER_TRADED:18506, STALE:19699, SPARSE_BUCKET:796, GROUP_POOLED:3218 |
-| liquidity_drought | RATING_EXTRAPOLATED:985, NEVER_TRADED:33474, STALE:21963, SPARSE_BUCKET:5678, GROUP_POOLED:7360 |
-| dirty_data | RATING_EXTRAPOLATED:190, NEVER_TRADED:18540, STALE:19778, SPARSE_BUCKET:817, GROUP_POOLED:1654 |
-| downgrade_wave | RATING_EXTRAPOLATED:190, NEVER_TRADED:18489, STALE:19337, SPARSE_BUCKET:1558, GROUP_POOLED:1033 |
+| baseline | RATING_EXTRAPOLATED:292, NEVER_TRADED:18205, STALE:19139, SPARSE_BUCKET:1642, OUTLIER_PENDING:400, GROUP_POOLED:4712 |
+| calm | RATING_EXTRAPOLATED:190, NEVER_TRADED:18627, STALE:19501, SPARSE_BUCKET:781, OUTLIER_PENDING:213, GROUP_POOLED:4754, ALPHA_CLIPPED:59 |
+| rate_shock | RATING_EXTRAPOLATED:190, NEVER_TRADED:18627, STALE:19501, SPARSE_BUCKET:781, OUTLIER_PENDING:213, GROUP_POOLED:4754, ALPHA_CLIPPED:59 |
+| credit_stress | RATING_EXTRAPOLATED:190, NEVER_TRADED:18642, STALE:19536, SPARSE_BUCKET:790, OUTLIER_PENDING:366, REPRICING_ABSORBED:18, GROUP_POOLED:4754, ALPHA_CLIPPED:59 |
+| liquidity_drought | RATING_EXTRAPOLATED:724, NEVER_TRADED:33181, STALE:22235, SPARSE_BUCKET:5678, OUTLIER_PENDING:1260, REPRICING_ABSORBED:30, GROUP_POOLED:3096, INSUFFICIENT_CALIBRATION:8558 |
+| dirty_data | RATING_EXTRAPOLATED:190, NEVER_TRADED:18661, STALE:19648, SPARSE_BUCKET:817, OUTLIER_PENDING:1919, REPRICING_ABSORBED:18, GROUP_POOLED:178 |
+| downgrade_wave | RATING_EXTRAPOLATED:190, NEVER_TRADED:18489, STALE:19347, SPARSE_BUCKET:1558, OUTLIER_PENDING:210, GROUP_POOLED:1033 |
+| issuer_repricing | RATING_EXTRAPOLATED:190, NEVER_TRADED:18631, STALE:19502, SPARSE_BUCKET:781, OUTLIER_PENDING:249, REPRICING_ABSORBED:74, GROUP_POOLED:7216, ALPHA_CLIPPED:59 |
+<!-- END GENERATED: flags -->
 
 ### Accuracy tests: hier minus baseline (negative favours hier; Newey-West, 190 days)
 
+<!-- BEGIN GENERATED: accuracy_tests -->
 | scenario | target | baseline | MAE hier bp | MAE baseline bp | diff bp | day-block bootstrap 95% | DM stat | DM p |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| baseline | holdout | matrix | 6.76 | 20.45 | -13.68 | [-17.83, -10.65] | -8.32 | 8.9e-17 |
-| baseline | holdout | last_spread | 6.76 | 10.54 | -3.77 | [-6.09, -1.91] | -3.75 | 1.8e-04 |
-| baseline | holdout | last_price | 6.76 | 14.47 | -7.70 | [-9.86, -5.80] | -7.80 | 6.2e-15 |
-| baseline | fair | matrix | 7.89 | 27.99 | -20.10 | [-23.44, -17.57] | -13.91 | 5.1e-44 |
-| baseline | fair | last_spread | 7.89 | 21.86 | -13.97 | [-17.45, -10.79] | -8.37 | 5.5e-17 |
-| baseline | fair | last_price | 7.89 | 29.15 | -21.26 | [-24.95, -18.04] | -12.64 | 1.3e-36 |
-| calm | holdout | matrix | 6.46 | 16.13 | -9.67 | [-10.35, -9.04] | -29.61 | 1.3e-192 |
-| calm | holdout | last_spread | 6.46 | 7.83 | -1.37 | [-1.68, -1.09] | -9.09 | 9.8e-20 |
-| calm | holdout | last_price | 6.46 | 11.21 | -4.74 | [-5.42, -4.12] | -14.11 | 3.2e-45 |
-| calm | fair | matrix | 7.09 | 24.20 | -17.10 | [-17.49, -16.69] | -92.20 | 0.0e+00 |
-| calm | fair | last_spread | 7.09 | 15.16 | -8.07 | [-8.54, -7.64] | -37.62 | 1.1e-309 |
-| calm | fair | last_price | 7.09 | 22.09 | -14.99 | [-16.47, -13.68] | -21.81 | 2.0e-105 |
-| rate_shock | holdout | matrix | 6.47 | 16.13 | -9.67 | [-10.35, -9.03] | -29.61 | 1.1e-192 |
-| rate_shock | holdout | last_spread | 6.47 | 7.84 | -1.37 | [-1.68, -1.09] | -9.08 | 1.1e-19 |
-| rate_shock | holdout | last_price | 6.47 | 18.19 | -11.72 | [-16.56, -7.53] | -5.20 | 2.0e-07 |
-| rate_shock | fair | matrix | 7.09 | 24.20 | -17.10 | [-17.49, -16.69] | -91.96 | 0.0e+00 |
-| rate_shock | fair | last_spread | 7.09 | 15.17 | -8.07 | [-8.54, -7.64] | -37.58 | 4.0e-309 |
-| rate_shock | fair | last_price | 7.09 | 37.15 | -30.06 | [-36.24, -24.40] | -10.79 | 3.9e-27 |
-| credit_stress | holdout | matrix | 7.57 | 33.62 | -26.05 | [-43.41, -12.88] | -3.63 | 2.8e-04 |
-| credit_stress | holdout | last_spread | 7.57 | 18.39 | -10.82 | [-17.75, -5.20] | -3.61 | 3.0e-04 |
-| credit_stress | holdout | last_price | 7.57 | 20.89 | -13.32 | [-19.49, -8.29] | -4.93 | 8.0e-07 |
-| credit_stress | fair | matrix | 10.17 | 45.15 | -34.98 | [-50.91, -22.00] | -4.92 | 8.5e-07 |
-| credit_stress | fair | last_spread | 10.17 | 43.47 | -33.30 | [-47.52, -20.42] | -4.93 | 8.3e-07 |
-| credit_stress | fair | last_price | 10.17 | 46.54 | -36.37 | [-49.81, -24.45] | -5.90 | 3.6e-09 |
-| liquidity_drought | holdout | matrix | 8.70 | 15.53 | -6.83 | [-7.89, -5.82] | -13.81 | 2.3e-43 |
-| liquidity_drought | holdout | last_spread | 8.70 | 10.22 | -1.52 | [-2.31, -0.77] | -4.31 | 1.6e-05 |
-| liquidity_drought | holdout | last_price | 8.70 | 16.61 | -7.91 | [-11.48, -5.42] | -4.96 | 7.1e-07 |
-| liquidity_drought | fair | matrix | 13.00 | 29.28 | -16.28 | [-17.17, -15.40] | -37.93 | 0.0e+00 |
-| liquidity_drought | fair | last_spread | 13.00 | 24.34 | -11.35 | [-12.47, -10.34] | -22.12 | 1.9e-108 |
-| liquidity_drought | fair | last_price | 13.00 | 31.77 | -18.77 | [-20.45, -17.28] | -24.66 | 2.6e-134 |
-| dirty_data | holdout | matrix | 7.15 | 16.48 | -9.33 | [-10.04, -8.70] | -27.54 | 5.5e-167 |
-| dirty_data | holdout | last_spread | 7.15 | 8.45 | -1.29 | [-1.62, -1.01] | -8.72 | 2.8e-18 |
-| dirty_data | holdout | last_price | 7.15 | 11.86 | -4.70 | [-5.41, -4.06] | -13.55 | 7.6e-42 |
-| dirty_data | fair | matrix | 7.36 | 24.32 | -16.97 | [-17.38, -16.56] | -87.98 | 0.0e+00 |
-| dirty_data | fair | last_spread | 7.36 | 15.49 | -8.13 | [-8.57, -7.73] | -41.21 | 0.0e+00 |
-| dirty_data | fair | last_price | 7.36 | 22.32 | -14.97 | [-16.44, -13.65] | -21.82 | 1.5e-105 |
-| downgrade_wave | holdout | matrix | 6.61 | 16.43 | -9.81 | [-10.48, -9.14] | -29.89 | 2.7e-196 |
-| downgrade_wave | holdout | last_spread | 6.61 | 8.34 | -1.72 | [-2.07, -1.39] | -10.13 | 4.2e-24 |
-| downgrade_wave | holdout | last_price | 6.61 | 12.18 | -5.57 | [-7.74, -4.15] | -6.81 | 9.6e-12 |
-| downgrade_wave | fair | matrix | 7.88 | 24.43 | -16.56 | [-17.22, -15.91] | -51.38 | 0.0e+00 |
-| downgrade_wave | fair | last_spread | 7.88 | 17.00 | -9.13 | [-9.84, -8.44] | -27.60 | 1.2e-167 |
-| downgrade_wave | fair | last_price | 7.88 | 22.13 | -14.25 | [-15.51, -13.08] | -24.05 | 7.6e-128 |
+| baseline | holdout | matrix | 6.73 | 20.35 | -13.61 | [-17.75, -10.58] | -8.27 | 1.3e-16 |
+| baseline | holdout | last_spread | 6.73 | 10.54 | -3.81 | [-6.12, -1.96] | -3.79 | 1.5e-04 |
+| baseline | holdout | last_price | 6.73 | 14.47 | -7.74 | [-9.91, -5.85] | -7.87 | 3.5e-15 |
+| baseline | fair | matrix | 7.71 | 28.37 | -20.67 | [-24.13, -18.00] | -13.91 | 5.2e-44 |
+| baseline | fair | last_spread | 7.71 | 21.89 | -14.19 | [-17.73, -10.91] | -8.37 | 5.8e-17 |
+| baseline | fair | last_price | 7.71 | 29.21 | -21.50 | [-25.28, -18.26] | -12.63 | 1.4e-36 |
+| calm | holdout | matrix | 6.46 | 16.13 | -9.67 | [-10.34, -9.04] | -29.94 | 5.3e-197 |
+| calm | holdout | last_spread | 6.46 | 7.91 | -1.45 | [-1.87, -1.10] | -7.69 | 1.5e-14 |
+| calm | holdout | last_price | 6.46 | 11.29 | -4.82 | [-5.57, -4.16] | -13.59 | 4.5e-42 |
+| calm | fair | matrix | 7.11 | 24.20 | -17.08 | [-17.47, -16.67] | -91.82 | 0.0e+00 |
+| calm | fair | last_spread | 7.11 | 15.95 | -8.84 | [-9.23, -8.48] | -49.34 | 0.0e+00 |
+| calm | fair | last_price | 7.11 | 22.88 | -15.76 | [-17.11, -14.55] | -24.66 | 3.3e-134 |
+| rate_shock | holdout | matrix | 6.47 | 16.13 | -9.66 | [-10.33, -9.04] | -29.97 | 2.2e-197 |
+| rate_shock | holdout | last_spread | 6.47 | 7.92 | -1.45 | [-1.87, -1.11] | -7.69 | 1.4e-14 |
+| rate_shock | holdout | last_price | 6.47 | 18.27 | -11.80 | [-16.68, -7.58] | -5.23 | 1.7e-07 |
+| rate_shock | fair | matrix | 7.11 | 24.20 | -17.08 | [-17.47, -16.67] | -91.77 | 0.0e+00 |
+| rate_shock | fair | last_spread | 7.11 | 15.96 | -8.84 | [-9.24, -8.48] | -49.30 | 0.0e+00 |
+| rate_shock | fair | last_price | 7.11 | 37.84 | -30.73 | [-36.93, -25.14] | -11.10 | 1.3e-28 |
+| credit_stress | holdout | matrix | 7.77 | 33.73 | -25.96 | [-43.26, -12.78] | -3.62 | 2.9e-04 |
+| credit_stress | holdout | last_spread | 7.77 | 18.51 | -10.74 | [-17.68, -5.10] | -3.59 | 3.3e-04 |
+| credit_stress | holdout | last_price | 7.77 | 21.00 | -13.24 | [-19.38, -8.20] | -4.92 | 8.9e-07 |
+| credit_stress | fair | matrix | 10.05 | 44.51 | -34.47 | [-50.43, -21.45] | -4.84 | 1.3e-06 |
+| credit_stress | fair | last_spread | 10.05 | 43.80 | -33.76 | [-47.75, -21.03] | -5.03 | 5.0e-07 |
+| credit_stress | fair | last_price | 10.05 | 46.91 | -36.86 | [-50.27, -25.09] | -6.02 | 1.8e-09 |
+| liquidity_drought | holdout | matrix | 8.64 | 15.86 | -7.22 | [-8.40, -6.12] | -13.09 | 3.9e-39 |
+| liquidity_drought | holdout | last_spread | 8.64 | 10.56 | -1.92 | [-3.17, -0.88] | -3.81 | 1.4e-04 |
+| liquidity_drought | holdout | last_price | 8.64 | 16.94 | -8.30 | [-11.86, -5.70] | -5.13 | 2.9e-07 |
+| liquidity_drought | fair | matrix | 11.57 | 29.01 | -17.44 | [-18.21, -16.64] | -47.01 | 0.0e+00 |
+| liquidity_drought | fair | last_spread | 11.57 | 22.56 | -10.99 | [-11.86, -10.21] | -27.80 | 4.8e-170 |
+| liquidity_drought | fair | last_price | 11.57 | 30.00 | -18.43 | [-19.96, -17.06] | -26.80 | 3.1e-158 |
+| dirty_data | holdout | matrix | 7.32 | 16.48 | -9.17 | [-9.92, -8.43] | -24.31 | 1.4e-130 |
+| dirty_data | holdout | last_spread | 7.32 | 8.53 | -1.21 | [-1.68, -0.76] | -5.24 | 1.6e-07 |
+| dirty_data | holdout | last_price | 7.32 | 11.93 | -4.61 | [-5.40, -3.85] | -12.00 | 3.4e-33 |
+| dirty_data | fair | matrix | 7.90 | 24.32 | -16.42 | [-16.90, -15.96] | -75.42 | 0.0e+00 |
+| dirty_data | fair | last_spread | 7.90 | 16.29 | -8.39 | [-8.86, -7.88] | -34.76 | 8.5e-265 |
+| dirty_data | fair | last_price | 7.90 | 23.12 | -15.22 | [-16.71, -13.80] | -21.25 | 3.3e-100 |
+| downgrade_wave | holdout | matrix | 6.57 | 16.42 | -9.85 | [-10.54, -9.17] | -29.50 | 3.0e-191 |
+| downgrade_wave | holdout | last_spread | 6.57 | 8.32 | -1.76 | [-2.11, -1.42] | -10.27 | 1.0e-24 |
+| downgrade_wave | holdout | last_price | 6.57 | 12.17 | -5.60 | [-7.80, -4.17] | -6.81 | 1.0e-11 |
+| downgrade_wave | fair | matrix | 7.85 | 24.46 | -16.61 | [-17.25, -15.95] | -52.06 | 0.0e+00 |
+| downgrade_wave | fair | last_spread | 7.85 | 17.01 | -9.16 | [-9.85, -8.51] | -28.70 | 4.0e-181 |
+| downgrade_wave | fair | last_price | 7.85 | 22.13 | -14.29 | [-15.56, -13.11] | -24.12 | 1.5e-128 |
+| issuer_repricing | holdout | matrix | 6.88 | 18.39 | -11.51 | [-12.43, -10.60] | -24.92 | 4.9e-137 |
+| issuer_repricing | holdout | last_spread | 6.88 | 8.22 | -1.34 | [-1.76, -0.97] | -6.68 | 2.4e-11 |
+| issuer_repricing | holdout | last_price | 6.88 | 11.59 | -4.72 | [-5.45, -4.07] | -13.12 | 2.7e-39 |
+| issuer_repricing | fair | matrix | 7.76 | 28.61 | -20.85 | [-21.34, -20.43] | -95.12 | 0.0e+00 |
+| issuer_repricing | fair | last_spread | 7.76 | 17.46 | -9.70 | [-10.05, -9.37] | -61.70 | 0.0e+00 |
+| issuer_repricing | fair | last_price | 7.76 | 24.76 | -17.00 | [-18.44, -15.73] | -25.16 | 1.1e-139 |
+<!-- END GENERATED: accuracy_tests -->
 
 ### Interval tests (hier, hold-outs)
 
+<!-- BEGIN GENERATED: interval_tests -->
 | scenario | variant | level | n | misses | miss rate | Kupiec p | day-clustered stat | day-clustered p | Christoffersen ind LR | ind p | cc p |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| baseline | full | 0.5 | 4982 | 2479 | 0.4976 | 0.734 | 0.25 | 0.801 | 0.37 | 0.543 | 0.785 |
-| baseline | full | 0.8 | 4982 | 999 | 0.2005 | 0.927 | -0.07 | 0.943 | 1.88 | 0.170 | 0.388 |
-| baseline | full | 0.9 | 4982 | 500 | 0.1004 | 0.932 | -0.06 | 0.950 | 3.80 | 0.051 | 0.149 |
-| baseline | full | 0.95 | 4982 | 237 | 0.0476 | 0.428 | 0.61 | 0.544 | 1.95 | 0.162 | 0.275 |
-| baseline | full | 0.99 | 4982 | 46 | 0.0092 | 0.582 | 0.60 | 0.548 | 0.86 | 0.354 | 0.560 |
-| calm | full | 0.5 | 4925 | 2461 | 0.4997 | 0.966 | 0.04 | 0.967 | 1.57 | 0.210 | 0.455 |
-| calm | full | 0.8 | 4925 | 965 | 0.1959 | 0.475 | 0.82 | 0.409 | 0.38 | 0.535 | 0.639 |
-| calm | full | 0.9 | 4925 | 481 | 0.0977 | 0.584 | 0.57 | 0.568 | 0.03 | 0.873 | 0.850 |
-| calm | full | 0.95 | 4925 | 232 | 0.0471 | 0.347 | 0.93 | 0.355 | 0.11 | 0.738 | 0.608 |
-| calm | full | 0.99 | 4925 | 46 | 0.0093 | 0.638 | 0.41 | 0.681 | 0.87 | 0.352 | 0.580 |
-| rate_shock | full | 0.5 | 4925 | 2462 | 0.4999 | 0.989 | 0.01 | 0.989 | 1.30 | 0.254 | 0.522 |
-| rate_shock | full | 0.8 | 4925 | 965 | 0.1959 | 0.475 | 0.84 | 0.402 | 0.28 | 0.596 | 0.673 |
-| rate_shock | full | 0.9 | 4925 | 480 | 0.0975 | 0.551 | 0.61 | 0.544 | 0.09 | 0.771 | 0.802 |
-| rate_shock | full | 0.95 | 4925 | 232 | 0.0471 | 0.347 | 0.93 | 0.355 | 0.11 | 0.738 | 0.608 |
-| rate_shock | full | 0.99 | 4925 | 46 | 0.0093 | 0.638 | 0.42 | 0.673 | 0.87 | 0.352 | 0.580 |
-| credit_stress | full | 0.5 | 4921 | 2406 | 0.4889 | 0.120 | 0.64 | 0.523 | 17.08 | 3.6e-05 | 5.9e-05 |
-| credit_stress | full | 0.8 | 4921 | 948 | 0.1926 | 0.195 | 0.52 | 0.604 | 10.71 | 0.001 | 0.002 |
-| credit_stress | full | 0.9 | 4921 | 475 | 0.0965 | 0.414 | 0.36 | 0.718 | 16.10 | 6.0e-05 | 2.3e-04 |
-| credit_stress | full | 0.95 | 4921 | 229 | 0.0465 | 0.259 | 0.59 | 0.557 | 20.08 | 7.4e-06 | 2.3e-05 |
-| credit_stress | full | 0.99 | 4921 | 51 | 0.0104 | 0.799 | -0.09 | 0.929 | 80.69 | 2.6e-19 | 2.9e-18 |
-| liquidity_drought | full | 0.5 | 1341 | 689 | 0.5138 | 0.312 | -0.91 | 0.362 | 2.43 | 0.119 | 0.178 |
-| liquidity_drought | full | 0.8 | 1341 | 272 | 0.2028 | 0.796 | -0.22 | 0.825 | 0.11 | 0.737 | 0.914 |
-| liquidity_drought | full | 0.9 | 1341 | 130 | 0.0969 | 0.708 | 0.32 | 0.747 | 0.18 | 0.670 | 0.851 |
-| liquidity_drought | full | 0.95 | 1341 | 69 | 0.0515 | 0.808 | -0.24 | 0.812 | 2.77 | 0.096 | 0.243 |
-| liquidity_drought | full | 0.99 | 1341 | 17 | 0.0127 | 0.344 | -0.81 | 0.417 | 0.44 | 0.509 | 0.514 |
-| dirty_data | full | 0.5 | 4860 | 2441 | 0.5023 | 0.752 | -0.31 | 0.759 | 1.28 | 0.258 | 0.501 |
-| dirty_data | full | 0.8 | 4860 | 974 | 0.2004 | 0.943 | -0.07 | 0.944 | 0.92 | 0.338 | 0.630 |
-| dirty_data | full | 0.9 | 4860 | 485 | 0.0998 | 0.962 | 0.05 | 0.963 | 0.51 | 0.476 | 0.775 |
-| dirty_data | full | 0.95 | 4860 | 232 | 0.0477 | 0.466 | 0.66 | 0.510 | 0.35 | 0.554 | 0.643 |
-| dirty_data | full | 0.99 | 4860 | 36 | 0.0074 | 0.057 | 1.87 | 0.062 | 0.54 | 0.463 | 0.125 |
-| downgrade_wave | full | 0.5 | 4927 | 2442 | 0.4956 | 0.540 | 0.63 | 0.528 | 1.97 | 0.161 | 0.310 |
-| downgrade_wave | full | 0.8 | 4927 | 989 | 0.2007 | 0.898 | -0.12 | 0.905 | 0.00 | 0.960 | 0.991 |
-| downgrade_wave | full | 0.9 | 4927 | 488 | 0.0990 | 0.823 | 0.18 | 0.860 | 0.79 | 0.374 | 0.657 |
-| downgrade_wave | full | 0.95 | 4927 | 240 | 0.0487 | 0.677 | 0.32 | 0.748 | 0.01 | 0.925 | 0.913 |
-| downgrade_wave | full | 0.99 | 4927 | 48 | 0.0097 | 0.855 | 0.13 | 0.895 | 0.94 | 0.331 | 0.613 |
-| baseline | no_level_index | 0.5 | 4972 | 2346 | 0.4718 | 7.1e-05 | 0.98 | 0.327 | 86.04 | 1.8e-20 | 7.8e-23 |
-| baseline | no_level_index | 0.8 | 4972 | 931 | 0.1872 | 0.023 | 0.63 | 0.527 | 81.11 | 2.1e-19 | 1.9e-19 |
-| baseline | no_level_index | 0.9 | 4972 | 472 | 0.0949 | 0.230 | 0.38 | 0.703 | 66.11 | 4.3e-16 | 2.1e-15 |
-| baseline | no_level_index | 0.95 | 4972 | 254 | 0.0511 | 0.726 | -0.12 | 0.908 | 63.59 | 1.5e-15 | 1.5e-14 |
-| baseline | no_level_index | 0.99 | 4972 | 66 | 0.0133 | 0.027 | -0.63 | 0.530 | 123.26 | 1.2e-28 | 1.5e-28 |
-| baseline | no_issuer | 0.5 | 4982 | 2470 | 0.4958 | 0.552 | 0.45 | 0.649 | 0.03 | 0.858 | 0.824 |
-| baseline | no_issuer | 0.8 | 4982 | 963 | 0.1933 | 0.235 | 0.86 | 0.390 | 0.79 | 0.375 | 0.333 |
-| baseline | no_issuer | 0.9 | 4982 | 460 | 0.0923 | 0.068 | 1.39 | 0.165 | 0.07 | 0.798 | 0.183 |
-| baseline | no_issuer | 0.95 | 4982 | 225 | 0.0452 | 0.111 | 1.30 | 0.195 | 1.44 | 0.231 | 0.137 |
-| baseline | no_issuer | 0.99 | 4982 | 49 | 0.0098 | 0.907 | 0.09 | 0.927 | 0.97 | 0.324 | 0.610 |
-| baseline | no_residual | 0.5 | 4982 | 2468 | 0.4954 | 0.515 | 0.51 | 0.609 | 2.64 | 0.104 | 0.216 |
-| baseline | no_residual | 0.8 | 4982 | 986 | 0.1979 | 0.712 | 0.29 | 0.773 | 3.07 | 0.080 | 0.201 |
-| baseline | no_residual | 0.9 | 4982 | 477 | 0.0957 | 0.314 | 0.80 | 0.421 | 1.77 | 0.183 | 0.248 |
-| baseline | no_residual | 0.95 | 4982 | 234 | 0.0470 | 0.322 | 0.82 | 0.412 | 1.46 | 0.227 | 0.295 |
-| baseline | no_residual | 0.99 | 4982 | 41 | 0.0082 | 0.195 | 1.39 | 0.163 | 0.68 | 0.409 | 0.307 |
-| baseline | no_vol_filter | 0.5 | 4982 | 2474 | 0.4966 | 0.630 | 0.40 | 0.692 | 0.52 | 0.472 | 0.687 |
-| baseline | no_vol_filter | 0.8 | 4982 | 998 | 0.2003 | 0.955 | -0.05 | 0.961 | 0.50 | 0.479 | 0.777 |
-| baseline | no_vol_filter | 0.9 | 4982 | 503 | 0.1010 | 0.821 | -0.16 | 0.870 | 1.22 | 0.269 | 0.529 |
-| baseline | no_vol_filter | 0.95 | 4982 | 234 | 0.0470 | 0.322 | 0.72 | 0.474 | 0.84 | 0.359 | 0.402 |
-| baseline | no_vol_filter | 0.99 | 4982 | 43 | 0.0086 | 0.320 | 1.19 | 0.235 | 0.75 | 0.387 | 0.419 |
-| baseline | no_mondrian | 0.5 | 4982 | 2459 | 0.4936 | 0.365 | 0.69 | 0.489 | 0.29 | 0.588 | 0.573 |
-| baseline | no_mondrian | 0.8 | 4982 | 986 | 0.1979 | 0.712 | 0.29 | 0.770 | 1.73 | 0.189 | 0.394 |
-| baseline | no_mondrian | 0.9 | 4982 | 481 | 0.0965 | 0.414 | 0.59 | 0.552 | 2.29 | 0.130 | 0.228 |
-| baseline | no_mondrian | 0.95 | 4982 | 243 | 0.0488 | 0.691 | 0.32 | 0.746 | 0.00 | 0.965 | 0.923 |
-| baseline | no_mondrian | 0.99 | 4982 | 48 | 0.0096 | 0.794 | 0.25 | 0.803 | 0.48 | 0.489 | 0.761 |
-| baseline | no_aci | 0.5 | 4982 | 2466 | 0.4950 | 0.479 | 0.53 | 0.594 | 0.60 | 0.440 | 0.577 |
-| baseline | no_aci | 0.8 | 4982 | 1005 | 0.2017 | 0.761 | -0.24 | 0.808 | 1.55 | 0.214 | 0.441 |
-| baseline | no_aci | 0.9 | 4982 | 503 | 0.1010 | 0.821 | -0.17 | 0.868 | 3.99 | 0.046 | 0.132 |
-| baseline | no_aci | 0.95 | 4982 | 248 | 0.0498 | 0.943 | 0.05 | 0.957 | 1.10 | 0.293 | 0.574 |
-| baseline | no_aci | 0.99 | 4982 | 48 | 0.0096 | 0.794 | 0.27 | 0.790 | 0.93 | 0.334 | 0.606 |
-| rate_shock | no_vol_filter | 0.5 | 4925 | 2480 | 0.5036 | 0.618 | -0.47 | 0.640 | 1.17 | 0.280 | 0.493 |
-| rate_shock | no_vol_filter | 0.8 | 4925 | 994 | 0.2018 | 0.749 | -0.37 | 0.708 | 0.42 | 0.517 | 0.770 |
-| rate_shock | no_vol_filter | 0.9 | 4925 | 495 | 0.1005 | 0.906 | -0.13 | 0.898 | 0.00 | 0.970 | 0.992 |
-| rate_shock | no_vol_filter | 0.95 | 4925 | 251 | 0.0510 | 0.757 | -0.28 | 0.777 | 0.00 | 0.952 | 0.951 |
-| rate_shock | no_vol_filter | 0.99 | 4925 | 47 | 0.0095 | 0.745 | 0.27 | 0.784 | 0.91 | 0.341 | 0.603 |
-| rate_shock | no_level_index | 0.5 | 4924 | 2456 | 0.4988 | 0.864 | 0.12 | 0.902 | 1.47 | 0.226 | 0.473 |
-| rate_shock | no_level_index | 0.8 | 4924 | 972 | 0.1974 | 0.648 | 0.29 | 0.770 | 6.66 | 0.010 | 0.032 |
-| rate_shock | no_level_index | 0.9 | 4924 | 478 | 0.0971 | 0.492 | 0.56 | 0.579 | 4.55 | 0.033 | 0.081 |
-| rate_shock | no_level_index | 0.95 | 4924 | 235 | 0.0477 | 0.461 | 0.59 | 0.554 | 2.01 | 0.156 | 0.279 |
-| rate_shock | no_level_index | 0.99 | 4924 | 43 | 0.0087 | 0.361 | 0.90 | 0.366 | 3.57 | 0.059 | 0.111 |
-| credit_stress | no_vol_filter | 0.5 | 4921 | 2405 | 0.4887 | 0.114 | 0.83 | 0.409 | 7.01 | 0.008 | 0.009 |
-| credit_stress | no_vol_filter | 0.8 | 4921 | 931 | 0.1892 | 0.056 | 0.79 | 0.430 | 17.33 | 3.1e-05 | 2.8e-05 |
-| credit_stress | no_vol_filter | 0.9 | 4921 | 462 | 0.0939 | 0.149 | 0.51 | 0.608 | 21.25 | 4.0e-06 | 8.6e-06 |
-| credit_stress | no_vol_filter | 0.95 | 4921 | 234 | 0.0476 | 0.427 | 0.25 | 0.802 | 46.51 | 9.1e-12 | 5.8e-11 |
-| credit_stress | no_vol_filter | 0.99 | 4921 | 54 | 0.0110 | 0.499 | -0.21 | 0.836 | 76.75 | 1.9e-18 | 1.7e-17 |
-| credit_stress | no_level_index | 0.5 | 4879 | 2284 | 0.4681 | 8.4e-06 | 0.84 | 0.398 | 274.77 | 1.0e-61 | 1.1e-64 |
-| credit_stress | no_level_index | 0.8 | 4879 | 897 | 0.1838 | 0.004 | 0.75 | 0.456 | 91.45 | 1.1e-21 | 2.4e-22 |
-| credit_stress | no_level_index | 0.9 | 4879 | 415 | 0.0851 | 3.7e-04 | 1.19 | 0.234 | 59.87 | 1.0e-14 | 1.8e-16 |
-| credit_stress | no_level_index | 0.95 | 4879 | 208 | 0.0426 | 0.016 | 0.87 | 0.386 | 80.58 | 2.8e-19 | 1.7e-19 |
-| credit_stress | no_level_index | 0.99 | 4879 | 54 | 0.0111 | 0.461 | -0.19 | 0.851 | 174.80 | 6.6e-40 | 8.4e-39 |
+| baseline | full | 0.5 | 4981 | 2466 | 0.4951 | 0.487 | 0.52 | 0.603 | 0.58 | 0.448 | 0.589 |
+| baseline | full | 0.8 | 4981 | 993 | 0.1994 | 0.910 | 0.09 | 0.929 | 1.99 | 0.159 | 0.368 |
+| baseline | full | 0.9 | 4981 | 480 | 0.0964 | 0.390 | 0.63 | 0.526 | 4.02 | 0.045 | 0.093 |
+| baseline | full | 0.95 | 4981 | 226 | 0.0454 | 0.128 | 1.23 | 0.218 | 2.13 | 0.144 | 0.108 |
+| baseline | full | 0.99 | 4981 | 45 | 0.0090 | 0.486 | 0.64 | 0.519 | 0.82 | 0.365 | 0.521 |
+| calm | full | 0.5 | 4925 | 2444 | 0.4962 | 0.598 | 0.52 | 0.606 | 0.83 | 0.364 | 0.576 |
+| calm | full | 0.8 | 4925 | 962 | 0.1953 | 0.411 | 0.92 | 0.357 | 0.53 | 0.467 | 0.548 |
+| calm | full | 0.9 | 4925 | 470 | 0.0954 | 0.282 | 1.07 | 0.284 | 0.04 | 0.851 | 0.551 |
+| calm | full | 0.95 | 4925 | 226 | 0.0459 | 0.180 | 1.18 | 0.237 | 0.04 | 0.840 | 0.398 |
+| calm | full | 0.99 | 4925 | 43 | 0.0087 | 0.360 | 0.82 | 0.414 | 0.76 | 0.384 | 0.451 |
+| rate_shock | full | 0.5 | 4925 | 2443 | 0.4960 | 0.578 | 0.54 | 0.586 | 0.82 | 0.364 | 0.567 |
+| rate_shock | full | 0.8 | 4925 | 957 | 0.1943 | 0.317 | 1.15 | 0.252 | 0.40 | 0.525 | 0.495 |
+| rate_shock | full | 0.9 | 4925 | 468 | 0.0950 | 0.241 | 1.19 | 0.235 | 0.01 | 0.936 | 0.501 |
+| rate_shock | full | 0.95 | 4925 | 225 | 0.0457 | 0.159 | 1.28 | 0.200 | 0.01 | 0.926 | 0.369 |
+| rate_shock | full | 0.99 | 4925 | 43 | 0.0087 | 0.360 | 0.78 | 0.435 | 0.76 | 0.384 | 0.451 |
+| credit_stress | full | 0.5 | 4922 | 2369 | 0.4813 | 0.009 | 1.02 | 0.308 | 23.88 | 1.0e-06 | 2.1e-07 |
+| credit_stress | full | 0.8 | 4922 | 932 | 0.1894 | 0.060 | 0.72 | 0.472 | 19.33 | 1.1e-05 | 1.1e-05 |
+| credit_stress | full | 0.9 | 4922 | 465 | 0.0945 | 0.193 | 0.56 | 0.574 | 16.54 | 4.8e-05 | 1.1e-04 |
+| credit_stress | full | 0.95 | 4922 | 221 | 0.0449 | 0.095 | 0.82 | 0.410 | 25.19 | 5.2e-07 | 8.4e-07 |
+| credit_stress | full | 0.99 | 4922 | 49 | 0.0100 | 0.975 | 0.01 | 0.991 | 83.50 | 6.4e-20 | 7.4e-19 |
+| liquidity_drought | full | 0.5 | 1342 | 692 | 0.5156 | 0.252 | -1.02 | 0.308 | 6.01 | 0.014 | 0.026 |
+| liquidity_drought | full | 0.8 | 1342 | 275 | 0.2049 | 0.653 | -0.38 | 0.703 | 0.64 | 0.423 | 0.656 |
+| liquidity_drought | full | 0.9 | 1342 | 132 | 0.0984 | 0.841 | 0.17 | 0.867 | 0.10 | 0.757 | 0.934 |
+| liquidity_drought | full | 0.95 | 1342 | 68 | 0.0507 | 0.910 | -0.10 | 0.919 | 2.61 | 0.106 | 0.270 |
+| liquidity_drought | full | 0.99 | 1189 | 17 | 0.0143 | 0.162 | -1.20 | 0.231 | 0.49 | 0.482 | 0.294 |
+| dirty_data | full | 0.5 | 4860 | 2415 | 0.4969 | 0.667 | 0.30 | 0.761 | 1.41 | 0.235 | 0.450 |
+| dirty_data | full | 0.8 | 4860 | 942 | 0.1938 | 0.280 | 0.83 | 0.406 | 0.11 | 0.739 | 0.528 |
+| dirty_data | full | 0.9 | 4860 | 470 | 0.0967 | 0.442 | 0.68 | 0.494 | 0.33 | 0.565 | 0.631 |
+| dirty_data | full | 0.95 | 4860 | 228 | 0.0469 | 0.319 | 0.86 | 0.388 | 0.05 | 0.821 | 0.593 |
+| dirty_data | full | 0.99 | 4860 | 41 | 0.0084 | 0.260 | 1.00 | 0.315 | 0.70 | 0.404 | 0.374 |
+| downgrade_wave | full | 0.5 | 4926 | 2431 | 0.4935 | 0.362 | 0.91 | 0.361 | 2.19 | 0.139 | 0.221 |
+| downgrade_wave | full | 0.8 | 4926 | 973 | 0.1975 | 0.663 | 0.38 | 0.702 | 0.37 | 0.544 | 0.757 |
+| downgrade_wave | full | 0.9 | 4926 | 474 | 0.0962 | 0.374 | 0.64 | 0.521 | 1.80 | 0.180 | 0.274 |
+| downgrade_wave | full | 0.95 | 4926 | 237 | 0.0481 | 0.541 | 0.44 | 0.662 | 0.03 | 0.854 | 0.816 |
+| downgrade_wave | full | 0.99 | 4926 | 47 | 0.0095 | 0.744 | 0.23 | 0.816 | 0.51 | 0.473 | 0.733 |
+| issuer_repricing | full | 0.5 | 4922 | 2448 | 0.4974 | 0.711 | 0.36 | 0.717 | 0.62 | 0.432 | 0.686 |
+| issuer_repricing | full | 0.8 | 4922 | 965 | 0.1961 | 0.488 | 0.66 | 0.512 | 0.62 | 0.430 | 0.576 |
+| issuer_repricing | full | 0.9 | 4922 | 472 | 0.0959 | 0.334 | 0.85 | 0.397 | 0.00 | 0.964 | 0.627 |
+| issuer_repricing | full | 0.95 | 4922 | 212 | 0.0431 | 0.022 | 2.03 | 0.042 | 1.32 | 0.250 | 0.038 |
+| issuer_repricing | full | 0.99 | 4922 | 42 | 0.0085 | 0.289 | 1.01 | 0.311 | 0.72 | 0.395 | 0.397 |
+| baseline | no_level_index | 0.5 | 4978 | 2339 | 0.4699 | 2.1e-05 | 1.06 | 0.291 | 67.93 | 1.7e-16 | 2.1e-19 |
+| baseline | no_level_index | 0.8 | 4978 | 917 | 0.1842 | 0.005 | 0.78 | 0.438 | 85.02 | 3.0e-20 | 6.6e-21 |
+| baseline | no_level_index | 0.9 | 4978 | 467 | 0.0938 | 0.142 | 0.46 | 0.648 | 62.75 | 2.4e-15 | 8.1e-15 |
+| baseline | no_level_index | 0.95 | 4978 | 251 | 0.0504 | 0.892 | -0.04 | 0.965 | 65.63 | 5.4e-16 | 5.6e-15 |
+| baseline | no_level_index | 0.99 | 4978 | 63 | 0.0127 | 0.071 | -0.52 | 0.606 | 128.51 | 8.7e-30 | 2.4e-29 |
+| baseline | no_issuer | 0.5 | 4983 | 2458 | 0.4933 | 0.343 | 0.71 | 0.475 | 0.22 | 0.639 | 0.571 |
+| baseline | no_issuer | 0.8 | 4983 | 963 | 0.1933 | 0.232 | 0.85 | 0.394 | 0.51 | 0.477 | 0.380 |
+| baseline | no_issuer | 0.9 | 4983 | 460 | 0.0923 | 0.067 | 1.40 | 0.163 | 0.07 | 0.797 | 0.181 |
+| baseline | no_issuer | 0.95 | 4983 | 224 | 0.0450 | 0.097 | 1.34 | 0.180 | 0.09 | 0.762 | 0.240 |
+| baseline | no_issuer | 0.99 | 4983 | 48 | 0.0096 | 0.793 | 0.21 | 0.831 | 0.93 | 0.334 | 0.606 |
+| baseline | no_residual | 0.5 | 4981 | 2449 | 0.4917 | 0.240 | 0.91 | 0.363 | 3.12 | 0.077 | 0.105 |
+| baseline | no_residual | 0.8 | 4981 | 967 | 0.1941 | 0.299 | 0.79 | 0.428 | 3.62 | 0.057 | 0.095 |
+| baseline | no_residual | 0.9 | 4981 | 459 | 0.0922 | 0.062 | 1.55 | 0.121 | 2.06 | 0.151 | 0.062 |
+| baseline | no_residual | 0.95 | 4981 | 232 | 0.0466 | 0.262 | 0.91 | 0.363 | 2.42 | 0.120 | 0.159 |
+| baseline | no_residual | 0.99 | 4981 | 41 | 0.0082 | 0.196 | 1.32 | 0.186 | 0.68 | 0.409 | 0.308 |
+| baseline | no_vol_filter | 0.5 | 4981 | 2488 | 0.4995 | 0.944 | 0.06 | 0.955 | 0.35 | 0.552 | 0.836 |
+| baseline | no_vol_filter | 0.8 | 4981 | 1003 | 0.2014 | 0.810 | -0.20 | 0.839 | 1.14 | 0.285 | 0.549 |
+| baseline | no_vol_filter | 0.9 | 4981 | 502 | 0.1008 | 0.854 | -0.13 | 0.896 | 2.06 | 0.151 | 0.351 |
+| baseline | no_vol_filter | 0.95 | 4981 | 239 | 0.0480 | 0.511 | 0.45 | 0.650 | 1.10 | 0.294 | 0.464 |
+| baseline | no_vol_filter | 0.99 | 4981 | 47 | 0.0094 | 0.686 | 0.43 | 0.669 | 0.90 | 0.344 | 0.589 |
+| baseline | no_mondrian | 0.5 | 4981 | 2446 | 0.4911 | 0.207 | 0.96 | 0.337 | 0.83 | 0.361 | 0.298 |
+| baseline | no_mondrian | 0.8 | 4981 | 957 | 0.1921 | 0.163 | 1.06 | 0.287 | 2.98 | 0.084 | 0.085 |
+| baseline | no_mondrian | 0.9 | 4981 | 473 | 0.0950 | 0.232 | 0.90 | 0.367 | 3.71 | 0.054 | 0.077 |
+| baseline | no_mondrian | 0.95 | 4981 | 234 | 0.0470 | 0.323 | 0.83 | 0.405 | 0.38 | 0.536 | 0.507 |
+| baseline | no_mondrian | 0.99 | 4981 | 49 | 0.0098 | 0.908 | 0.11 | 0.916 | 2.75 | 0.097 | 0.251 |
+| baseline | no_aci | 0.5 | 4981 | 2455 | 0.4929 | 0.314 | 0.76 | 0.447 | 0.65 | 0.419 | 0.435 |
+| baseline | no_aci | 0.8 | 4981 | 986 | 0.1980 | 0.718 | 0.28 | 0.776 | 1.95 | 0.162 | 0.353 |
+| baseline | no_aci | 0.9 | 4981 | 480 | 0.0964 | 0.390 | 0.65 | 0.515 | 3.43 | 0.064 | 0.125 |
+| baseline | no_aci | 0.95 | 4981 | 230 | 0.0462 | 0.210 | 0.96 | 0.335 | 1.78 | 0.182 | 0.187 |
+| baseline | no_aci | 0.99 | 4981 | 45 | 0.0090 | 0.486 | 0.71 | 0.477 | 0.82 | 0.365 | 0.521 |
+| rate_shock | no_vol_filter | 0.5 | 4925 | 2489 | 0.5054 | 0.450 | -0.72 | 0.473 | 1.04 | 0.309 | 0.448 |
+| rate_shock | no_vol_filter | 0.8 | 4925 | 999 | 0.2028 | 0.619 | -0.56 | 0.573 | 0.41 | 0.520 | 0.719 |
+| rate_shock | no_vol_filter | 0.9 | 4925 | 500 | 0.1015 | 0.722 | -0.35 | 0.725 | 0.00 | 0.972 | 0.938 |
+| rate_shock | no_vol_filter | 0.95 | 4925 | 257 | 0.0522 | 0.485 | -0.61 | 0.543 | 0.17 | 0.679 | 0.719 |
+| rate_shock | no_vol_filter | 0.99 | 4925 | 49 | 0.0099 | 0.971 | 0.03 | 0.976 | 0.99 | 0.321 | 0.611 |
+| rate_shock | no_level_index | 0.5 | 4924 | 2446 | 0.4968 | 0.648 | 0.33 | 0.740 | 1.60 | 0.206 | 0.405 |
+| rate_shock | no_level_index | 0.8 | 4924 | 954 | 0.1937 | 0.271 | 0.73 | 0.464 | 7.83 | 0.005 | 0.011 |
+| rate_shock | no_level_index | 0.9 | 4924 | 468 | 0.0950 | 0.243 | 0.93 | 0.353 | 5.35 | 0.021 | 0.035 |
+| rate_shock | no_level_index | 0.95 | 4924 | 228 | 0.0463 | 0.228 | 0.95 | 0.340 | 1.84 | 0.175 | 0.193 |
+| rate_shock | no_level_index | 0.99 | 4924 | 40 | 0.0081 | 0.171 | 1.39 | 0.163 | 4.06 | 0.044 | 0.051 |
+| credit_stress | no_vol_filter | 0.5 | 4922 | 2398 | 0.4872 | 0.072 | 0.86 | 0.389 | 7.65 | 0.006 | 0.004 |
+| credit_stress | no_vol_filter | 0.8 | 4922 | 912 | 0.1853 | 0.009 | 0.98 | 0.326 | 21.98 | 2.8e-06 | 5.7e-07 |
+| credit_stress | no_vol_filter | 0.9 | 4922 | 444 | 0.0902 | 0.020 | 0.80 | 0.425 | 27.52 | 1.6e-07 | 7.1e-08 |
+| credit_stress | no_vol_filter | 0.95 | 4922 | 235 | 0.0477 | 0.465 | 0.23 | 0.819 | 45.98 | 1.2e-11 | 7.9e-11 |
+| credit_stress | no_vol_filter | 0.99 | 4922 | 56 | 0.0114 | 0.342 | -0.29 | 0.775 | 74.27 | 6.8e-18 | 4.7e-17 |
+| credit_stress | no_level_index | 0.5 | 4911 | 2309 | 0.4702 | 2.9e-05 | 0.79 | 0.431 | 287.45 | 1.8e-64 | 6.1e-67 |
+| credit_stress | no_level_index | 0.8 | 4911 | 891 | 0.1814 | 9.9e-04 | 0.85 | 0.395 | 92.93 | 5.4e-22 | 2.9e-23 |
+| credit_stress | no_level_index | 0.9 | 4911 | 410 | 0.0835 | 7.5e-05 | 1.36 | 0.175 | 65.97 | 4.6e-16 | 1.9e-18 |
+| credit_stress | no_level_index | 0.95 | 4911 | 202 | 0.0411 | 0.003 | 1.03 | 0.303 | 81.83 | 1.5e-19 | 2.3e-20 |
+| credit_stress | no_level_index | 0.99 | 4911 | 54 | 0.0110 | 0.490 | -0.18 | 0.861 | 175.14 | 5.6e-40 | 7.3e-39 |
+<!-- END GENERATED: interval_tests -->
 
 ### Robustness: 5 seeds (20261206 to 20261210)
 
+<!-- BEGIN GENERATED: seeds_summary -->
 | scenario | metric | mean | sd | min | max |
 | --- | --- | --- | --- | --- | --- |
-| baseline | mae_holdout_bp | 7.6682 | 0.5980 | 6.7647 | 8.3878 |
-| baseline | mae_fair_bp | 8.6811 | 0.8714 | 7.8922 | 9.7871 |
-| baseline | cov50 | 0.5065 | 0.0074 | 0.4953 | 0.5121 |
-| baseline | cov80 | 0.8061 | 0.0060 | 0.7995 | 0.8130 |
-| baseline | cov90 | 0.9040 | 0.0036 | 0.8996 | 0.9081 |
-| baseline | cov90_dk_p | 0.5982 | 0.3397 | 0.1907 | 0.9496 |
-| baseline | holdout_width90_spread_bp_mean | 32.9348 | 2.8055 | 28.6318 | 36.2515 |
-| baseline | winkler90_bp_mean | 44.1697 | 3.2271 | 39.2237 | 48.0615 |
-| baseline | cov95 | 0.9525 | 0.0039 | 0.9464 | 0.9569 |
-| baseline | cov99 | 0.9914 | 0.0010 | 0.9901 | 0.9925 |
-| baseline | fair_cov90 | 0.9422 | 0.0077 | 0.9304 | 0.9493 |
-| baseline | live_width90_yield_bp_mean | 41.2506 | 3.5087 | 36.9499 | 44.6639 |
-| baseline | live_width90_yield_bp_median | 39.2447 | 2.0476 | 36.7030 | 41.7422 |
-| baseline | kupiec_p90 | 0.4668 | 0.3854 | 0.0639 | 0.9323 |
-| baseline | mae_diff_vs_last_spread_bp | -4.5036 | 0.6934 | -5.3902 | -3.7714 |
-| baseline | mae_diff_vs_matrix_bp | -15.0126 | 1.1570 | -16.7562 | -13.6842 |
-| calm | mae_holdout_bp | 7.2299 | 0.5698 | 6.4604 | 7.9845 |
-| calm | mae_fair_bp | 7.8577 | 0.5381 | 7.0948 | 8.4096 |
-| calm | cov50 | 0.5048 | 0.0070 | 0.4956 | 0.5127 |
-| calm | cov80 | 0.8052 | 0.0028 | 0.8013 | 0.8082 |
-| calm | cov90 | 0.9043 | 0.0028 | 0.9022 | 0.9077 |
-| calm | cov90_dk_p | 0.4359 | 0.2494 | 0.1369 | 0.6457 |
-| calm | holdout_width90_spread_bp_mean | 30.6770 | 2.5201 | 27.3964 | 34.1535 |
-| calm | winkler90_bp_mean | 40.9964 | 3.0804 | 36.7576 | 45.1335 |
-| calm | cov95 | 0.9526 | 0.0019 | 0.9510 | 0.9557 |
-| calm | cov99 | 0.9913 | 0.0006 | 0.9907 | 0.9918 |
-| calm | fair_cov90 | 0.9421 | 0.0085 | 0.9294 | 0.9496 |
-| calm | live_width90_yield_bp_mean | 37.6943 | 3.0422 | 34.0912 | 40.2946 |
-| calm | live_width90_yield_bp_median | 36.8624 | 2.7123 | 33.9191 | 39.9188 |
-| calm | kupiec_p90 | 0.4139 | 0.2718 | 0.0993 | 0.6436 |
-| calm | mae_diff_vs_last_spread_bp | -1.0244 | 0.2116 | -1.3657 | -0.8763 |
-| calm | mae_diff_vs_matrix_bp | -9.9085 | 0.7106 | -11.1439 | -9.3261 |
+| baseline | mae_holdout_bp | 7.7314 | 0.6503 | 6.7328 | 8.3878 |
+| baseline | mae_fair_bp | 8.5042 | 0.7233 | 7.7052 | 9.3818 |
+| baseline | cov50 | 0.5076 | 0.0066 | 0.4972 | 0.5128 |
+| baseline | cov80 | 0.8077 | 0.0054 | 0.8006 | 0.8130 |
+| baseline | cov90 | 0.9052 | 0.0025 | 0.9021 | 0.9083 |
+| baseline | cov90_dk_p | 0.4742 | 0.2517 | 0.1674 | 0.8305 |
+| baseline | holdout_width90_spread_bp_mean | 33.0391 | 2.8522 | 28.6660 | 36.2515 |
+| baseline | winkler90_bp_mean | 45.3577 | 4.1881 | 39.0513 | 49.7279 |
+| baseline | cov95 | 0.9537 | 0.0028 | 0.9495 | 0.9569 |
+| baseline | cov99 | 0.9911 | 0.0012 | 0.9893 | 0.9925 |
+| baseline | fair_cov90 | 0.9453 | 0.0077 | 0.9334 | 0.9538 |
+| baseline | live_width90_yield_bp_mean | 41.7017 | 3.3738 | 38.0238 | 45.7319 |
+| baseline | live_width90_yield_bp_median | 39.4778 | 1.9892 | 36.6780 | 41.6163 |
+| baseline | kupiec_p90 | 0.3046 | 0.2387 | 0.0570 | 0.6657 |
+| baseline | mae_diff_vs_last_spread_bp | -4.4682 | 0.6173 | -5.1836 | -3.8054 |
+| baseline | mae_diff_vs_matrix_bp | -14.9596 | 1.1130 | -16.5788 | -13.6130 |
+| calm | mae_holdout_bp | 7.2341 | 0.5739 | 6.4642 | 7.9845 |
+| calm | mae_fair_bp | 7.8555 | 0.5168 | 7.1130 | 8.3438 |
+| calm | cov50 | 0.5057 | 0.0055 | 0.4978 | 0.5118 |
+| calm | cov80 | 0.8051 | 0.0039 | 0.8002 | 0.8101 |
+| calm | cov90 | 0.9047 | 0.0026 | 0.9010 | 0.9077 |
+| calm | cov90_dk_p | 0.3803 | 0.2726 | 0.1369 | 0.8295 |
+| calm | holdout_width90_spread_bp_mean | 30.7996 | 2.4484 | 27.6350 | 34.1535 |
+| calm | winkler90_bp_mean | 41.2388 | 3.1638 | 36.7474 | 45.1335 |
+| calm | cov95 | 0.9533 | 0.0020 | 0.9505 | 0.9557 |
+| calm | cov99 | 0.9913 | 0.0004 | 0.9906 | 0.9916 |
+| calm | fair_cov90 | 0.9435 | 0.0088 | 0.9298 | 0.9508 |
+| calm | live_width90_yield_bp_mean | 38.2018 | 3.0473 | 34.8701 | 41.1797 |
+| calm | live_width90_yield_bp_median | 37.4146 | 2.8066 | 34.3660 | 40.9439 |
+| calm | kupiec_p90 | 0.3540 | 0.2897 | 0.0993 | 0.8323 |
+| calm | mae_diff_vs_last_spread_bp | -1.0049 | 0.2472 | -1.4466 | -0.8815 |
+| calm | mae_diff_vs_matrix_bp | -9.8730 | 0.6275 | -10.9546 | -9.3307 |
+<!-- END GENERATED: seeds_summary -->
 
 ### Per seed (hier)
 
+<!-- BEGIN GENERATED: per_seed -->
 | scenario | seed | hold-out MAE bp | 90% cov | Wilson 95% | day-bootstrap 95% | Kupiec p | day-clustered p | live 90% yield width mean bp |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| baseline | 20261206 | 6.76 | 0.900 | [0.891, 0.908] | [0.888, 0.910] | 0.932 | 0.950 | 36.9 |
-| baseline | 20261207 | 7.62 | 0.904 | [0.894, 0.913] | [0.887, 0.920] | 0.412 | 0.642 | 44.0 |
-| baseline | 20261208 | 7.97 | 0.901 | [0.891, 0.910] | [0.879, 0.921] | 0.789 | 0.896 | 44.7 |
-| baseline | 20261209 | 7.60 | 0.908 | [0.899, 0.916] | [0.896, 0.919] | 0.064 | 0.191 | 38.1 |
+| baseline | 20261206 | 6.73 | 0.904 | [0.895, 0.912] | [0.892, 0.914] | 0.390 | 0.526 | 38.0 |
+| baseline | 20261207 | 7.69 | 0.905 | [0.896, 0.914] | [0.887, 0.921] | 0.273 | 0.534 | 43.8 |
+| baseline | 20261208 | 8.23 | 0.902 | [0.892, 0.911] | [0.880, 0.921] | 0.666 | 0.831 | 45.7 |
+| baseline | 20261209 | 7.61 | 0.908 | [0.900, 0.916] | [0.896, 0.919] | 0.057 | 0.167 | 38.4 |
 | baseline | 20261210 | 8.39 | 0.907 | [0.898, 0.916] | [0.891, 0.919] | 0.138 | 0.313 | 42.5 |
-| calm | 20261206 | 6.46 | 0.902 | [0.894, 0.910] | [0.894, 0.910] | 0.584 | 0.568 | 34.1 |
-| calm | 20261207 | 6.99 | 0.907 | [0.898, 0.915] | [0.896, 0.916] | 0.136 | 0.194 | 39.7 |
-| calm | 20261208 | 7.51 | 0.902 | [0.892, 0.911] | [0.893, 0.912] | 0.644 | 0.635 | 40.3 |
-| calm | 20261209 | 7.20 | 0.902 | [0.893, 0.910] | [0.892, 0.911] | 0.608 | 0.646 | 34.7 |
+| calm | 20261206 | 6.46 | 0.905 | [0.896, 0.912] | [0.896, 0.913] | 0.282 | 0.284 | 34.9 |
+| calm | 20261207 | 6.98 | 0.906 | [0.897, 0.915] | [0.896, 0.916] | 0.165 | 0.223 | 40.3 |
+| calm | 20261208 | 7.54 | 0.901 | [0.891, 0.910] | [0.892, 0.910] | 0.832 | 0.830 | 41.2 |
+| calm | 20261209 | 7.20 | 0.904 | [0.895, 0.912] | [0.894, 0.912] | 0.391 | 0.428 | 35.0 |
 | calm | 20261210 | 7.98 | 0.908 | [0.898, 0.916] | [0.897, 0.917] | 0.099 | 0.137 | 39.7 |
+<!-- END GENERATED: per_seed -->
 
 ### Ablations (baseline, seed 20261206, hier)
 
+<!-- BEGIN GENERATED: ablations -->
 | variant | hold-out MAE bp | fair MAE bp | 50% | 80% | 90% | 95% | 99% | 90% day-bootstrap | Kupiec p 90 | hold-out 90% spread width mean bp | live 90% yield width mean bp | Winkler 90 mean bp | fair 90% |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| full | 6.76 | 7.89 | 0.502 | 0.799 | 0.900 | 0.952 | 0.991 | [0.888, 0.910] | 0.932 | 28.6 | 36.9 | 39.2 | 0.949 |
-| no_level_index | 8.65 | 11.99 | 0.528 | 0.813 | 0.905 | 0.949 | 0.987 | [0.877, 0.930] | 0.230 | 46.0 | 66.4 | 61.7 | 0.948 |
-| no_issuer | 7.48 | 9.15 | 0.504 | 0.807 | 0.908 | 0.955 | 0.990 | [0.896, 0.917] | 0.068 | 32.6 | 42.8 | 43.3 | 0.942 |
-| no_residual | 7.81 | 8.56 | 0.505 | 0.802 | 0.904 | 0.953 | 0.992 | [0.893, 0.914] | 0.314 | 33.8 | 40.2 | 44.6 | 0.943 |
-| no_vol_filter | 6.76 | 7.89 | 0.503 | 0.800 | 0.899 | 0.953 | 0.991 | [0.887, 0.909] | 0.821 | 28.5 | 36.7 | 39.1 | 0.948 |
-| no_mondrian | 6.76 | 7.89 | 0.506 | 0.802 | 0.903 | 0.951 | 0.990 | [0.891, 0.914] | 0.414 | 28.9 | 31.6 | 39.7 | 0.913 |
-| no_aci | 6.76 | 7.89 | 0.505 | 0.798 | 0.899 | 0.950 | 0.990 | [0.888, 0.910] | 0.821 | 28.6 | 36.5 | 39.2 | 0.948 |
+| full | 6.73 | 7.71 | 0.505 | 0.801 | 0.904 | 0.955 | 0.991 | [0.892, 0.914] | 0.390 | 28.7 | 38.0 | 39.1 | 0.954 |
+| no_level_index | 8.71 | 11.31 | 0.530 | 0.816 | 0.906 | 0.950 | 0.987 | [0.877, 0.932] | 0.142 | 46.4 | 66.4 | 62.5 | 0.949 |
+| no_issuer | 7.50 | 9.09 | 0.507 | 0.807 | 0.908 | 0.955 | 0.990 | [0.896, 0.917] | 0.067 | 32.6 | 42.9 | 43.6 | 0.943 |
+| no_residual | 7.80 | 8.40 | 0.508 | 0.806 | 0.908 | 0.953 | 0.992 | [0.897, 0.917] | 0.062 | 34.2 | 40.8 | 44.6 | 0.946 |
+| no_vol_filter | 6.73 | 7.71 | 0.501 | 0.799 | 0.899 | 0.952 | 0.991 | [0.887, 0.910] | 0.854 | 28.4 | 36.5 | 38.9 | 0.947 |
+| no_mondrian | 6.73 | 7.71 | 0.509 | 0.808 | 0.905 | 0.953 | 0.990 | [0.894, 0.915] | 0.232 | 29.1 | 32.1 | 39.5 | 0.916 |
+| no_aci | 6.73 | 7.71 | 0.507 | 0.802 | 0.904 | 0.954 | 0.991 | [0.892, 0.914] | 0.390 | 28.8 | 37.6 | 39.0 | 0.954 |
+<!-- END GENERATED: ablations -->
 
-### Calibration curve, baseline (hold-out coverage; n = 4982)
+<!-- BEGIN GENERATED: calibration -->
+### Calibration curve, baseline (hold-out coverage; n = 4981)
 
 | nominal | hier | hier Wilson | hier day-bootstrap | last_spread | last_price | matrix | hier fair |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0.05 | 0.053 | [0.047, 0.060] | [0.047, 0.060] | 0.055 | 0.050 | 0.056 | 0.060 |
-| 0.10 | 0.105 | [0.097, 0.114] | [0.097, 0.112] | 0.108 | 0.100 | 0.106 | 0.115 |
-| 0.15 | 0.154 | [0.144, 0.164] | [0.144, 0.165] | 0.161 | 0.151 | 0.157 | 0.170 |
-| 0.20 | 0.203 | [0.192, 0.215] | [0.191, 0.215] | 0.215 | 0.201 | 0.213 | 0.236 |
-| 0.25 | 0.253 | [0.241, 0.265] | [0.239, 0.267] | 0.269 | 0.253 | 0.268 | 0.292 |
-| 0.30 | 0.302 | [0.290, 0.315] | [0.285, 0.320] | 0.318 | 0.304 | 0.322 | 0.344 |
-| 0.35 | 0.353 | [0.340, 0.366] | [0.335, 0.370] | 0.369 | 0.353 | 0.375 | 0.401 |
-| 0.40 | 0.405 | [0.392, 0.419] | [0.388, 0.422] | 0.420 | 0.402 | 0.423 | 0.451 |
-| 0.45 | 0.456 | [0.442, 0.470] | [0.438, 0.473] | 0.470 | 0.453 | 0.475 | 0.499 |
-| 0.50 | 0.502 | [0.489, 0.516] | [0.484, 0.521] | 0.517 | 0.505 | 0.525 | 0.554 |
-| 0.55 | 0.551 | [0.537, 0.565] | [0.533, 0.569] | 0.565 | 0.558 | 0.577 | 0.614 |
-| 0.60 | 0.601 | [0.587, 0.615] | [0.584, 0.618] | 0.609 | 0.612 | 0.624 | 0.669 |
-| 0.65 | 0.652 | [0.639, 0.665] | [0.635, 0.669] | 0.656 | 0.658 | 0.676 | 0.723 |
-| 0.70 | 0.702 | [0.689, 0.714] | [0.685, 0.717] | 0.705 | 0.707 | 0.724 | 0.770 |
-| 0.75 | 0.749 | [0.736, 0.761] | [0.734, 0.763] | 0.752 | 0.755 | 0.775 | 0.825 |
-| 0.80 | 0.799 | [0.788, 0.810] | [0.785, 0.813] | 0.801 | 0.809 | 0.822 | 0.871 |
-| 0.85 | 0.849 | [0.839, 0.859] | [0.836, 0.862] | 0.851 | 0.852 | 0.875 | 0.916 |
-| 0.90 | 0.900 | [0.891, 0.908] | [0.888, 0.910] | 0.902 | 0.898 | 0.920 | 0.949 |
-| 0.95 | 0.952 | [0.946, 0.958] | [0.944, 0.960] | 0.950 | 0.951 | 0.961 | 0.979 |
-| 0.99 | 0.991 | [0.988, 0.993] | [0.988, 0.993] | 0.987 | 0.988 | 0.992 | 0.995 |
+| 0.05 | 0.054 | [0.048, 0.060] | [0.047, 0.060] | 0.055 | 0.050 | 0.056 | 0.060 |
+| 0.10 | 0.103 | [0.095, 0.112] | [0.095, 0.112] | 0.109 | 0.102 | 0.107 | 0.118 |
+| 0.15 | 0.156 | [0.147, 0.167] | [0.146, 0.167] | 0.162 | 0.151 | 0.158 | 0.175 |
+| 0.20 | 0.207 | [0.196, 0.218] | [0.194, 0.219] | 0.216 | 0.202 | 0.214 | 0.236 |
+| 0.25 | 0.257 | [0.245, 0.269] | [0.243, 0.272] | 0.269 | 0.255 | 0.268 | 0.292 |
+| 0.30 | 0.307 | [0.294, 0.320] | [0.290, 0.324] | 0.320 | 0.306 | 0.323 | 0.350 |
+| 0.35 | 0.357 | [0.344, 0.370] | [0.338, 0.375] | 0.372 | 0.355 | 0.378 | 0.402 |
+| 0.40 | 0.406 | [0.392, 0.419] | [0.387, 0.423] | 0.422 | 0.404 | 0.426 | 0.453 |
+| 0.45 | 0.456 | [0.443, 0.470] | [0.438, 0.474] | 0.472 | 0.454 | 0.477 | 0.502 |
+| 0.50 | 0.505 | [0.491, 0.519] | [0.487, 0.523] | 0.519 | 0.507 | 0.527 | 0.556 |
+| 0.55 | 0.554 | [0.540, 0.568] | [0.535, 0.572] | 0.567 | 0.560 | 0.579 | 0.617 |
+| 0.60 | 0.606 | [0.592, 0.619] | [0.588, 0.624] | 0.611 | 0.612 | 0.626 | 0.672 |
+| 0.65 | 0.657 | [0.643, 0.670] | [0.639, 0.674] | 0.659 | 0.660 | 0.680 | 0.732 |
+| 0.70 | 0.707 | [0.694, 0.719] | [0.690, 0.724] | 0.708 | 0.710 | 0.727 | 0.779 |
+| 0.75 | 0.752 | [0.740, 0.764] | [0.737, 0.767] | 0.754 | 0.759 | 0.776 | 0.830 |
+| 0.80 | 0.801 | [0.789, 0.812] | [0.786, 0.814] | 0.804 | 0.811 | 0.825 | 0.878 |
+| 0.85 | 0.854 | [0.844, 0.864] | [0.841, 0.867] | 0.854 | 0.854 | 0.877 | 0.920 |
+| 0.90 | 0.904 | [0.895, 0.912] | [0.892, 0.914] | 0.903 | 0.900 | 0.921 | 0.954 |
+| 0.95 | 0.955 | [0.948, 0.960] | [0.947, 0.961] | 0.952 | 0.952 | 0.962 | 0.982 |
+| 0.99 | 0.991 | [0.988, 0.993] | [0.988, 0.994] | 0.987 | 0.988 | 0.992 | 0.998 |
 
 ### Calibration curve, calm (hold-out coverage; n = 4925)
 
 | nominal | hier | hier Wilson | hier day-bootstrap | last_spread | last_price | matrix | hier fair |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0.05 | 0.051 | [0.045, 0.057] | [0.045, 0.057] | 0.053 | 0.051 | 0.054 | 0.055 |
-| 0.10 | 0.103 | [0.095, 0.112] | [0.093, 0.112] | 0.100 | 0.101 | 0.104 | 0.110 |
-| 0.15 | 0.151 | [0.141, 0.161] | [0.141, 0.159] | 0.149 | 0.150 | 0.153 | 0.167 |
-| 0.20 | 0.202 | [0.191, 0.213] | [0.192, 0.211] | 0.197 | 0.202 | 0.201 | 0.221 |
-| 0.25 | 0.250 | [0.238, 0.263] | [0.238, 0.262] | 0.248 | 0.251 | 0.255 | 0.277 |
-| 0.30 | 0.302 | [0.289, 0.315] | [0.290, 0.314] | 0.299 | 0.300 | 0.304 | 0.335 |
-| 0.35 | 0.348 | [0.335, 0.362] | [0.336, 0.361] | 0.351 | 0.352 | 0.351 | 0.388 |
-| 0.40 | 0.399 | [0.385, 0.413] | [0.386, 0.412] | 0.404 | 0.402 | 0.401 | 0.439 |
-| 0.45 | 0.451 | [0.437, 0.465] | [0.437, 0.465] | 0.453 | 0.452 | 0.449 | 0.490 |
-| 0.50 | 0.500 | [0.486, 0.514] | [0.486, 0.516] | 0.508 | 0.502 | 0.498 | 0.546 |
-| 0.55 | 0.551 | [0.537, 0.565] | [0.537, 0.565] | 0.558 | 0.555 | 0.544 | 0.603 |
-| 0.60 | 0.598 | [0.585, 0.612] | [0.584, 0.613] | 0.609 | 0.607 | 0.595 | 0.658 |
-| 0.65 | 0.652 | [0.639, 0.666] | [0.637, 0.667] | 0.662 | 0.655 | 0.641 | 0.715 |
-| 0.70 | 0.703 | [0.690, 0.715] | [0.690, 0.716] | 0.708 | 0.704 | 0.694 | 0.763 |
-| 0.75 | 0.751 | [0.739, 0.763] | [0.739, 0.763] | 0.759 | 0.755 | 0.745 | 0.805 |
-| 0.80 | 0.804 | [0.793, 0.815] | [0.794, 0.814] | 0.809 | 0.808 | 0.797 | 0.854 |
-| 0.85 | 0.853 | [0.843, 0.863] | [0.844, 0.862] | 0.858 | 0.854 | 0.851 | 0.899 |
-| 0.90 | 0.902 | [0.894, 0.910] | [0.894, 0.910] | 0.905 | 0.901 | 0.902 | 0.945 |
-| 0.95 | 0.953 | [0.947, 0.958] | [0.947, 0.959] | 0.954 | 0.952 | 0.952 | 0.978 |
-| 0.99 | 0.991 | [0.988, 0.993] | [0.987, 0.994] | 0.992 | 0.991 | 0.991 | 0.997 |
+| 0.05 | 0.052 | [0.046, 0.058] | [0.045, 0.058] | 0.053 | 0.051 | 0.055 | 0.055 |
+| 0.10 | 0.104 | [0.096, 0.113] | [0.095, 0.113] | 0.101 | 0.102 | 0.106 | 0.110 |
+| 0.15 | 0.154 | [0.144, 0.164] | [0.144, 0.162] | 0.150 | 0.151 | 0.154 | 0.167 |
+| 0.20 | 0.205 | [0.194, 0.216] | [0.193, 0.216] | 0.199 | 0.203 | 0.201 | 0.227 |
+| 0.25 | 0.251 | [0.239, 0.263] | [0.239, 0.262] | 0.249 | 0.253 | 0.255 | 0.279 |
+| 0.30 | 0.303 | [0.290, 0.316] | [0.290, 0.315] | 0.301 | 0.302 | 0.306 | 0.337 |
+| 0.35 | 0.349 | [0.336, 0.363] | [0.335, 0.364] | 0.354 | 0.354 | 0.355 | 0.393 |
+| 0.40 | 0.402 | [0.388, 0.416] | [0.389, 0.417] | 0.406 | 0.404 | 0.403 | 0.443 |
+| 0.45 | 0.454 | [0.440, 0.468] | [0.440, 0.469] | 0.455 | 0.454 | 0.451 | 0.498 |
+| 0.50 | 0.504 | [0.490, 0.518] | [0.489, 0.519] | 0.510 | 0.505 | 0.499 | 0.557 |
+| 0.55 | 0.554 | [0.540, 0.568] | [0.539, 0.570] | 0.559 | 0.556 | 0.546 | 0.612 |
+| 0.60 | 0.601 | [0.587, 0.615] | [0.586, 0.617] | 0.611 | 0.608 | 0.597 | 0.663 |
+| 0.65 | 0.656 | [0.643, 0.669] | [0.642, 0.670] | 0.665 | 0.656 | 0.643 | 0.720 |
+| 0.70 | 0.707 | [0.694, 0.719] | [0.693, 0.720] | 0.712 | 0.708 | 0.695 | 0.768 |
+| 0.75 | 0.755 | [0.743, 0.767] | [0.744, 0.766] | 0.761 | 0.757 | 0.746 | 0.811 |
+| 0.80 | 0.805 | [0.793, 0.816] | [0.795, 0.815] | 0.812 | 0.810 | 0.799 | 0.858 |
+| 0.85 | 0.857 | [0.847, 0.866] | [0.847, 0.865] | 0.860 | 0.855 | 0.853 | 0.909 |
+| 0.90 | 0.905 | [0.896, 0.912] | [0.896, 0.913] | 0.905 | 0.902 | 0.903 | 0.949 |
+| 0.95 | 0.954 | [0.948, 0.960] | [0.947, 0.961] | 0.956 | 0.952 | 0.953 | 0.979 |
+| 0.99 | 0.991 | [0.988, 0.994] | [0.988, 0.994] | 0.992 | 0.991 | 0.991 | 0.997 |
 
-### Calibration curve, credit_stress (hold-out coverage; n = 4921)
+### Calibration curve, credit_stress (hold-out coverage; n = 4922)
 
 | nominal | hier | hier Wilson | hier day-bootstrap | last_spread | last_price | matrix | hier fair |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0.05 | 0.053 | [0.047, 0.059] | [0.047, 0.059] | 0.055 | 0.059 | 0.062 | 0.061 |
-| 0.10 | 0.108 | [0.099, 0.117] | [0.096, 0.120] | 0.110 | 0.109 | 0.117 | 0.118 |
-| 0.15 | 0.160 | [0.150, 0.171] | [0.145, 0.176] | 0.168 | 0.166 | 0.169 | 0.178 |
-| 0.20 | 0.207 | [0.196, 0.219] | [0.189, 0.227] | 0.220 | 0.221 | 0.219 | 0.234 |
-| 0.25 | 0.258 | [0.246, 0.270] | [0.235, 0.283] | 0.275 | 0.271 | 0.269 | 0.290 |
-| 0.30 | 0.306 | [0.294, 0.319] | [0.283, 0.331] | 0.322 | 0.320 | 0.316 | 0.353 |
-| 0.35 | 0.355 | [0.342, 0.369] | [0.328, 0.385] | 0.370 | 0.367 | 0.365 | 0.408 |
-| 0.40 | 0.408 | [0.394, 0.422] | [0.379, 0.439] | 0.416 | 0.415 | 0.417 | 0.457 |
-| 0.45 | 0.460 | [0.447, 0.474] | [0.427, 0.497] | 0.465 | 0.464 | 0.464 | 0.510 |
-| 0.50 | 0.511 | [0.497, 0.525] | [0.475, 0.549] | 0.514 | 0.508 | 0.521 | 0.563 |
-| 0.55 | 0.561 | [0.547, 0.575] | [0.525, 0.598] | 0.562 | 0.558 | 0.569 | 0.617 |
-| 0.60 | 0.610 | [0.596, 0.624] | [0.573, 0.648] | 0.610 | 0.609 | 0.622 | 0.671 |
-| 0.65 | 0.660 | [0.646, 0.673] | [0.624, 0.697] | 0.660 | 0.656 | 0.679 | 0.726 |
-| 0.70 | 0.709 | [0.697, 0.722] | [0.675, 0.745] | 0.707 | 0.704 | 0.734 | 0.772 |
-| 0.75 | 0.758 | [0.746, 0.770] | [0.726, 0.792] | 0.759 | 0.752 | 0.784 | 0.814 |
-| 0.80 | 0.807 | [0.796, 0.818] | [0.778, 0.837] | 0.804 | 0.802 | 0.835 | 0.860 |
-| 0.85 | 0.851 | [0.841, 0.861] | [0.825, 0.876] | 0.852 | 0.849 | 0.884 | 0.903 |
-| 0.90 | 0.903 | [0.895, 0.911] | [0.883, 0.923] | 0.901 | 0.899 | 0.926 | 0.944 |
-| 0.95 | 0.953 | [0.947, 0.959] | [0.941, 0.964] | 0.953 | 0.952 | 0.963 | 0.975 |
-| 0.99 | 0.990 | [0.986, 0.992] | [0.980, 0.996] | 0.990 | 0.989 | 0.990 | 0.992 |
+| 0.05 | 0.052 | [0.046, 0.058] | [0.044, 0.059] | 0.057 | 0.059 | 0.063 | 0.061 |
+| 0.10 | 0.110 | [0.101, 0.119] | [0.097, 0.123] | 0.114 | 0.112 | 0.120 | 0.119 |
+| 0.15 | 0.164 | [0.153, 0.174] | [0.148, 0.179] | 0.171 | 0.171 | 0.173 | 0.180 |
+| 0.20 | 0.213 | [0.201, 0.224] | [0.194, 0.233] | 0.224 | 0.225 | 0.222 | 0.244 |
+| 0.25 | 0.261 | [0.249, 0.274] | [0.238, 0.286] | 0.279 | 0.278 | 0.271 | 0.299 |
+| 0.30 | 0.311 | [0.298, 0.324] | [0.286, 0.337] | 0.329 | 0.327 | 0.320 | 0.359 |
+| 0.35 | 0.360 | [0.347, 0.374] | [0.330, 0.390] | 0.379 | 0.374 | 0.371 | 0.419 |
+| 0.40 | 0.414 | [0.400, 0.428] | [0.383, 0.448] | 0.424 | 0.424 | 0.422 | 0.468 |
+| 0.45 | 0.466 | [0.452, 0.480] | [0.431, 0.504] | 0.471 | 0.469 | 0.470 | 0.523 |
+| 0.50 | 0.519 | [0.505, 0.533] | [0.480, 0.558] | 0.520 | 0.517 | 0.523 | 0.579 |
+| 0.55 | 0.569 | [0.555, 0.582] | [0.530, 0.608] | 0.569 | 0.566 | 0.573 | 0.633 |
+| 0.60 | 0.615 | [0.601, 0.628] | [0.576, 0.654] | 0.616 | 0.615 | 0.626 | 0.681 |
+| 0.65 | 0.667 | [0.654, 0.680] | [0.629, 0.705] | 0.667 | 0.662 | 0.682 | 0.735 |
+| 0.70 | 0.714 | [0.702, 0.727] | [0.677, 0.752] | 0.713 | 0.709 | 0.736 | 0.783 |
+| 0.75 | 0.764 | [0.752, 0.775] | [0.729, 0.799] | 0.763 | 0.759 | 0.787 | 0.824 |
+| 0.80 | 0.811 | [0.799, 0.821] | [0.780, 0.841] | 0.809 | 0.806 | 0.840 | 0.866 |
+| 0.85 | 0.856 | [0.846, 0.866] | [0.830, 0.882] | 0.856 | 0.852 | 0.887 | 0.914 |
+| 0.90 | 0.906 | [0.897, 0.913] | [0.885, 0.926] | 0.903 | 0.901 | 0.928 | 0.949 |
+| 0.95 | 0.955 | [0.949, 0.961] | [0.942, 0.966] | 0.956 | 0.953 | 0.964 | 0.977 |
+| 0.99 | 0.990 | [0.987, 0.992] | [0.981, 0.996] | 0.990 | 0.989 | 0.990 | 0.992 |
 
+### Calibration curve, issuer_repricing (hold-out coverage; n = 4922)
+
+| nominal | hier | hier Wilson | hier day-bootstrap | last_spread | last_price | matrix | hier fair |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.05 | 0.051 | [0.045, 0.057] | [0.045, 0.057] | 0.052 | 0.051 | 0.054 | 0.054 |
+| 0.10 | 0.104 | [0.095, 0.112] | [0.096, 0.111] | 0.101 | 0.102 | 0.105 | 0.105 |
+| 0.15 | 0.155 | [0.146, 0.166] | [0.146, 0.165] | 0.150 | 0.151 | 0.154 | 0.165 |
+| 0.20 | 0.208 | [0.197, 0.220] | [0.198, 0.218] | 0.198 | 0.204 | 0.204 | 0.226 |
+| 0.25 | 0.255 | [0.243, 0.268] | [0.245, 0.265] | 0.250 | 0.253 | 0.256 | 0.278 |
+| 0.30 | 0.303 | [0.290, 0.316] | [0.290, 0.315] | 0.302 | 0.302 | 0.304 | 0.336 |
+| 0.35 | 0.354 | [0.340, 0.367] | [0.340, 0.367] | 0.356 | 0.356 | 0.351 | 0.392 |
+| 0.40 | 0.403 | [0.390, 0.417] | [0.388, 0.419] | 0.409 | 0.405 | 0.403 | 0.440 |
+| 0.45 | 0.454 | [0.440, 0.468] | [0.438, 0.470] | 0.456 | 0.455 | 0.451 | 0.495 |
+| 0.50 | 0.503 | [0.489, 0.517] | [0.488, 0.517] | 0.510 | 0.507 | 0.499 | 0.548 |
+| 0.55 | 0.555 | [0.541, 0.568] | [0.540, 0.569] | 0.561 | 0.559 | 0.548 | 0.605 |
+| 0.60 | 0.606 | [0.592, 0.620] | [0.591, 0.620] | 0.611 | 0.609 | 0.598 | 0.661 |
+| 0.65 | 0.653 | [0.639, 0.666] | [0.638, 0.666] | 0.664 | 0.659 | 0.644 | 0.722 |
+| 0.70 | 0.709 | [0.696, 0.721] | [0.694, 0.722] | 0.711 | 0.708 | 0.696 | 0.770 |
+| 0.75 | 0.758 | [0.746, 0.770] | [0.746, 0.771] | 0.760 | 0.757 | 0.745 | 0.814 |
+| 0.80 | 0.804 | [0.793, 0.815] | [0.792, 0.816] | 0.811 | 0.811 | 0.798 | 0.856 |
+| 0.85 | 0.856 | [0.846, 0.865] | [0.845, 0.866] | 0.859 | 0.857 | 0.852 | 0.912 |
+| 0.90 | 0.904 | [0.896, 0.912] | [0.894, 0.913] | 0.906 | 0.902 | 0.902 | 0.952 |
+| 0.95 | 0.957 | [0.951, 0.962] | [0.950, 0.963] | 0.955 | 0.953 | 0.953 | 0.980 |
+| 0.99 | 0.991 | [0.988, 0.994] | [0.989, 0.994] | 0.992 | 0.991 | 0.990 | 0.996 |
+<!-- END GENERATED: calibration -->
+
+<!-- BEGIN GENERATED: events -->
 ### 90% coverage around the credit_stress event, scenario credit_stress (business-day offsets)
 
 | offset | daily cov full | daily cov no_level_index | daily cov no_vol_filter | rolling 10d full | rolling 10d no_level_index | rolling 10d no_vol_filter | MAE bp full | MAE bp no_level_index | MAE bp no_vol_filter | m_t full |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| -5 | 0.722 | 0.833 | 0.778 | 0.897 | 0.934 | 0.905 | 8.0 | 6.7 | 8.0 | 0.97 |
-| -1 | 0.969 | 0.812 | 0.969 | 0.903 | 0.891 | 0.911 | 5.8 | 9.8 | 5.8 | 0.97 |
-| 0 | 0.154 | 0.000 | 0.154 | 0.819 | 0.791 | 0.827 | 49.1 | 231.5 | 49.1 | 0.97 |
-| 1 | 0.700 | 0.903 | 0.333 | 0.793 | 0.786 | 0.758 | 35.0 | 219.8 | 35.0 | 2.23 |
-| 2 | 0.864 | 1.000 | 0.591 | 0.802 | 0.803 | 0.743 | 20.3 | 141.0 | 20.3 | 2.46 |
-| 3 | 0.967 | 1.000 | 0.600 | 0.807 | 0.807 | 0.707 | 21.5 | 122.1 | 21.5 | 2.45 |
-| 4 | 0.963 | 1.000 | 0.667 | 0.803 | 0.811 | 0.672 | 20.9 | 116.8 | 20.9 | 2.44 |
-| 5 | 0.969 | 1.000 | 0.781 | 0.828 | 0.831 | 0.678 | 17.2 | 109.6 | 17.2 | 2.42 |
-| 7 | 0.950 | 1.000 | 0.800 | 0.838 | 0.849 | 0.669 | 14.4 | 88.3 | 14.4 | 2.32 |
-| 10 | 1.000 | 1.000 | 0.967 | 0.934 | 0.989 | 0.747 | 10.8 | 43.0 | 10.8 | 2.20 |
-| 15 | 1.000 | 1.000 | 1.000 | 0.986 | 1.000 | 0.922 | 8.0 | 24.3 | 8.0 | 1.94 |
-| 20 | 1.000 | 1.000 | 0.960 | 1.000 | 1.000 | 0.970 | 7.9 | 10.3 | 7.9 | 1.75 |
-| 30 | 1.000 | 1.000 | 1.000 | 0.992 | 1.000 | 0.976 | 6.1 | 13.1 | 6.1 | 1.39 |
-| 40 | 0.960 | 1.000 | 0.960 | 0.969 | 1.000 | 0.976 | 6.5 | 12.7 | 6.5 | 1.16 |
+| -5 | 0.722 | 0.833 | 0.778 | 0.893 | 0.930 | 0.901 | 8.0 | 6.7 | 8.0 | 0.96 |
+| -1 | 0.969 | 0.812 | 0.969 | 0.899 | 0.887 | 0.915 | 5.9 | 9.8 | 5.9 | 0.95 |
+| 0 | 0.154 | 0.000 | 0.154 | 0.819 | 0.787 | 0.831 | 49.1 | 231.5 | 49.1 | 0.95 |
+| 1 | 0.700 | 0.935 | 0.333 | 0.793 | 0.786 | 0.762 | 35.0 | 215.7 | 35.0 | 2.20 |
+| 2 | 0.864 | 1.000 | 0.636 | 0.802 | 0.803 | 0.751 | 20.1 | 142.5 | 20.1 | 2.44 |
+| 3 | 0.967 | 1.000 | 0.600 | 0.807 | 0.811 | 0.714 | 21.4 | 120.8 | 21.4 | 2.42 |
+| 4 | 0.963 | 1.000 | 0.667 | 0.803 | 0.815 | 0.680 | 20.8 | 114.9 | 20.8 | 2.41 |
+| 5 | 0.969 | 1.000 | 0.781 | 0.828 | 0.835 | 0.685 | 17.2 | 115.5 | 17.2 | 2.39 |
+| 7 | 0.950 | 1.000 | 0.800 | 0.838 | 0.853 | 0.680 | 14.4 | 86.8 | 14.4 | 2.30 |
+| 10 | 1.000 | 1.000 | 0.967 | 0.934 | 0.993 | 0.754 | 10.8 | 42.4 | 10.8 | 2.17 |
+| 15 | 1.000 | 1.000 | 1.000 | 0.986 | 1.000 | 0.926 | 7.9 | 23.0 | 7.9 | 1.92 |
+| 20 | 1.000 | 1.000 | 1.000 | 0.996 | 1.000 | 0.970 | 8.1 | 26.3 | 8.1 | 1.73 |
+| 30 | 1.000 | 1.000 | 1.000 | 0.996 | 1.000 | 0.996 | 6.1 | 13.3 | 6.1 | 1.36 |
+| 40 | 0.960 | 1.000 | 1.000 | 0.972 | 0.997 | 0.986 | 6.6 | 13.8 | 6.6 | 1.11 |
 
 ### 90% coverage around the credit_stress event, scenario baseline (business-day offsets)
 
 | offset | daily cov full | daily cov no_level_index | daily cov no_vol_filter | rolling 10d full | rolling 10d no_level_index | rolling 10d no_vol_filter | MAE bp full | MAE bp no_level_index | MAE bp no_vol_filter | m_t full |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| -5 | 1.000 | 0.964 | 1.000 | 0.905 | 0.923 | 0.912 | 5.7 | 5.2 | 5.7 | 0.96 |
-| -1 | 1.000 | 0.920 | 1.000 | 0.927 | 0.919 | 0.927 | 4.5 | 8.6 | 4.5 | 0.93 |
-| 0 | 0.357 | 0.000 | 0.393 | 0.859 | 0.810 | 0.863 | 17.9 | 70.8 | 17.9 | 0.92 |
-| 1 | 0.794 | 0.606 | 0.765 | 0.850 | 0.784 | 0.850 | 9.5 | 50.9 | 9.5 | 1.09 |
-| 2 | 0.864 | 0.955 | 0.727 | 0.854 | 0.780 | 0.842 | 10.3 | 38.4 | 10.3 | 1.12 |
-| 3 | 0.923 | 1.000 | 0.923 | 0.862 | 0.792 | 0.850 | 8.3 | 49.2 | 8.3 | 1.14 |
-| 4 | 0.885 | 1.000 | 0.885 | 0.859 | 0.805 | 0.848 | 8.9 | 33.1 | 8.9 | 1.13 |
-| 5 | 0.897 | 1.000 | 0.828 | 0.848 | 0.810 | 0.830 | 9.8 | 32.8 | 9.8 | 1.13 |
-| 7 | 1.000 | 1.000 | 1.000 | 0.856 | 0.816 | 0.830 | 6.1 | 19.3 | 6.1 | 1.14 |
-| 10 | 0.964 | 1.000 | 0.964 | 0.924 | 0.951 | 0.892 | 7.3 | 11.4 | 7.3 | 1.13 |
-| 15 | 0.966 | 1.000 | 0.966 | 0.965 | 1.000 | 0.951 | 4.2 | 7.4 | 4.2 | 1.06 |
-| 20 | 0.889 | 0.963 | 0.852 | 0.929 | 0.996 | 0.921 | 8.9 | 11.9 | 8.9 | 1.03 |
-| 30 | 0.850 | 1.000 | 0.850 | 0.914 | 0.993 | 0.914 | 6.9 | 7.5 | 6.9 | 0.99 |
-| 40 | 0.893 | 1.000 | 0.929 | 0.905 | 1.000 | 0.923 | 7.5 | 6.3 | 7.5 | 0.95 |
+| -5 | 1.000 | 0.964 | 1.000 | 0.904 | 0.927 | 0.919 | 5.5 | 5.2 | 5.5 | 0.95 |
+| -1 | 1.000 | 0.920 | 1.000 | 0.931 | 0.923 | 0.931 | 4.5 | 8.6 | 4.5 | 0.92 |
+| 0 | 0.357 | 0.000 | 0.393 | 0.863 | 0.815 | 0.867 | 17.9 | 70.8 | 17.9 | 0.91 |
+| 1 | 0.794 | 0.606 | 0.765 | 0.854 | 0.784 | 0.854 | 9.5 | 50.7 | 9.5 | 1.08 |
+| 2 | 0.818 | 0.955 | 0.727 | 0.854 | 0.780 | 0.846 | 10.3 | 38.1 | 10.3 | 1.10 |
+| 3 | 0.923 | 1.000 | 0.923 | 0.858 | 0.792 | 0.850 | 8.2 | 49.0 | 8.2 | 1.12 |
+| 4 | 0.885 | 1.000 | 0.885 | 0.856 | 0.805 | 0.848 | 8.9 | 33.0 | 8.9 | 1.12 |
+| 5 | 0.897 | 1.000 | 0.862 | 0.845 | 0.810 | 0.833 | 9.9 | 32.7 | 9.9 | 1.12 |
+| 7 | 1.000 | 1.000 | 1.000 | 0.852 | 0.816 | 0.833 | 6.1 | 19.1 | 6.1 | 1.13 |
+| 10 | 0.964 | 1.000 | 0.964 | 0.920 | 0.951 | 0.899 | 7.3 | 10.7 | 7.3 | 1.12 |
+| 15 | 0.966 | 1.000 | 0.966 | 0.965 | 1.000 | 0.955 | 4.1 | 7.3 | 4.1 | 1.05 |
+| 20 | 0.889 | 0.963 | 0.852 | 0.929 | 0.996 | 0.921 | 8.9 | 10.9 | 8.9 | 1.02 |
+| 30 | 0.850 | 1.000 | 0.850 | 0.914 | 0.993 | 0.914 | 6.9 | 7.1 | 6.9 | 0.98 |
+| 40 | 0.857 | 1.000 | 0.929 | 0.901 | 1.000 | 0.923 | 7.5 | 7.7 | 7.5 | 0.93 |
 
 ### 90% coverage around the rate_shock event, scenario baseline (business-day offsets)
 
 | offset | daily cov full | daily cov no_level_index | daily cov no_vol_filter | rolling 10d full | rolling 10d no_level_index | rolling 10d no_vol_filter | MAE bp full | MAE bp no_level_index | MAE bp no_vol_filter | m_t full |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| -5 | 1.000 | 0.885 | 1.000 | 0.878 | 0.882 | 0.882 | 6.0 | 6.8 | 6.0 | 0.96 |
-| -1 | 0.920 | 0.920 | 0.920 | 0.886 | 0.864 | 0.894 | 6.2 | 5.8 | 6.2 | 0.97 |
-| 0 | 0.880 | 0.880 | 0.880 | 0.892 | 0.866 | 0.899 | 7.4 | 7.3 | 7.4 | 0.98 |
-| 1 | 0.818 | 0.773 | 0.818 | 0.880 | 0.853 | 0.888 | 8.2 | 7.8 | 8.2 | 0.99 |
-| 2 | 0.905 | 0.952 | 0.905 | 0.888 | 0.859 | 0.888 | 4.8 | 6.0 | 4.8 | 0.98 |
-| 3 | 0.967 | 0.967 | 1.000 | 0.900 | 0.873 | 0.904 | 6.1 | 6.0 | 6.1 | 0.97 |
-| 4 | 0.857 | 0.857 | 0.857 | 0.897 | 0.866 | 0.900 | 7.2 | 7.4 | 7.2 | 0.98 |
-| 5 | 0.957 | 0.913 | 0.957 | 0.891 | 0.868 | 0.895 | 5.8 | 6.0 | 5.8 | 0.98 |
-| 7 | 0.778 | 0.889 | 0.778 | 0.887 | 0.887 | 0.891 | 8.1 | 7.0 | 8.1 | 0.98 |
-| 10 | 0.885 | 0.923 | 0.885 | 0.888 | 0.903 | 0.892 | 8.3 | 6.2 | 8.3 | 0.98 |
-| 15 | 0.967 | 0.933 | 0.967 | 0.902 | 0.917 | 0.906 | 4.4 | 7.3 | 4.4 | 0.98 |
-| 20 | 0.957 | 1.000 | 0.957 | 0.912 | 0.916 | 0.932 | 6.0 | 6.6 | 6.0 | 1.00 |
-| 30 | 0.958 | 0.917 | 0.958 | 0.890 | 0.890 | 0.882 | 5.0 | 5.2 | 5.0 | 1.02 |
-| 40 | 0.875 | 0.938 | 0.875 | 0.918 | 0.903 | 0.918 | 6.5 | 6.1 | 6.5 | 0.94 |
+| -5 | 1.000 | 0.885 | 1.000 | 0.894 | 0.886 | 0.882 | 6.0 | 6.7 | 6.0 | 0.93 |
+| -1 | 0.920 | 0.920 | 0.920 | 0.894 | 0.867 | 0.898 | 6.2 | 5.8 | 6.2 | 0.95 |
+| 0 | 0.880 | 0.920 | 0.880 | 0.896 | 0.873 | 0.899 | 7.4 | 7.3 | 7.4 | 0.95 |
+| 1 | 0.818 | 0.818 | 0.818 | 0.884 | 0.865 | 0.888 | 8.2 | 7.7 | 8.2 | 0.97 |
+| 2 | 0.905 | 0.952 | 0.905 | 0.884 | 0.871 | 0.888 | 5.1 | 6.0 | 5.1 | 0.97 |
+| 3 | 0.967 | 0.967 | 1.000 | 0.896 | 0.884 | 0.904 | 6.1 | 6.0 | 6.1 | 0.95 |
+| 4 | 0.857 | 0.857 | 0.886 | 0.893 | 0.877 | 0.904 | 7.2 | 7.4 | 7.2 | 0.96 |
+| 5 | 0.957 | 0.870 | 0.957 | 0.888 | 0.876 | 0.899 | 5.7 | 6.0 | 5.7 | 0.96 |
+| 7 | 0.778 | 0.889 | 0.778 | 0.887 | 0.891 | 0.895 | 8.0 | 7.0 | 8.0 | 0.97 |
+| 10 | 0.885 | 0.923 | 0.885 | 0.884 | 0.903 | 0.896 | 8.3 | 6.2 | 8.3 | 0.97 |
+| 15 | 0.967 | 0.933 | 0.967 | 0.898 | 0.917 | 0.906 | 4.4 | 7.3 | 4.4 | 0.97 |
+| 20 | 0.957 | 1.000 | 0.957 | 0.924 | 0.920 | 0.928 | 6.0 | 6.6 | 6.0 | 0.99 |
+| 30 | 0.958 | 0.917 | 0.958 | 0.882 | 0.890 | 0.882 | 5.0 | 5.2 | 5.0 | 1.00 |
+| 40 | 0.875 | 0.938 | 0.875 | 0.918 | 0.903 | 0.922 | 6.4 | 6.2 | 6.4 | 0.93 |
 
 ### 90% coverage around the rate_shock event, scenario rate_shock (business-day offsets)
 
 | offset | daily cov full | daily cov no_level_index | daily cov no_vol_filter | rolling 10d full | rolling 10d no_level_index | rolling 10d no_vol_filter | MAE bp full | MAE bp no_level_index | MAE bp no_vol_filter | m_t full |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| -5 | 0.968 | 0.871 | 0.968 | 0.915 | 0.899 | 0.911 | 6.1 | 7.3 | 6.1 | 1.03 |
-| -1 | 0.900 | 0.950 | 0.900 | 0.912 | 0.855 | 0.905 | 6.6 | 5.1 | 6.6 | 1.05 |
-| 0 | 0.938 | 0.938 | 0.938 | 0.917 | 0.868 | 0.909 | 6.8 | 7.3 | 6.8 | 1.05 |
-| 1 | 0.929 | 0.929 | 0.893 | 0.922 | 0.873 | 0.910 | 5.3 | 6.4 | 5.3 | 1.04 |
-| 2 | 0.909 | 0.909 | 0.909 | 0.927 | 0.882 | 0.920 | 6.6 | 7.3 | 6.6 | 1.02 |
-| 3 | 1.000 | 0.957 | 1.000 | 0.930 | 0.879 | 0.922 | 5.2 | 5.6 | 5.2 | 1.01 |
-| 4 | 0.966 | 0.966 | 0.966 | 0.935 | 0.881 | 0.927 | 5.4 | 5.5 | 5.4 | 1.00 |
-| 5 | 0.905 | 0.857 | 0.905 | 0.928 | 0.880 | 0.920 | 7.1 | 6.5 | 7.1 | 1.00 |
-| 7 | 0.857 | 0.929 | 0.857 | 0.931 | 0.923 | 0.927 | 7.5 | 6.4 | 7.5 | 0.99 |
-| 10 | 0.895 | 0.895 | 0.895 | 0.931 | 0.927 | 0.931 | 6.6 | 6.5 | 6.6 | 0.98 |
-| 15 | 0.903 | 0.839 | 0.903 | 0.924 | 0.916 | 0.935 | 5.7 | 7.1 | 5.7 | 0.95 |
-| 20 | 0.833 | 1.000 | 0.833 | 0.910 | 0.886 | 0.922 | 5.7 | 6.3 | 5.7 | 0.95 |
-| 30 | 1.000 | 0.957 | 0.957 | 0.889 | 0.908 | 0.897 | 3.6 | 6.0 | 3.6 | 1.03 |
-| 40 | 0.870 | 0.957 | 0.870 | 0.886 | 0.927 | 0.890 | 6.3 | 4.7 | 6.3 | 0.98 |
+| -5 | 0.968 | 0.871 | 0.935 | 0.922 | 0.907 | 0.907 | 6.0 | 7.3 | 6.0 | 1.00 |
+| -1 | 0.900 | 0.950 | 0.900 | 0.912 | 0.859 | 0.901 | 6.6 | 5.1 | 6.6 | 1.02 |
+| 0 | 0.938 | 0.938 | 0.938 | 0.917 | 0.872 | 0.906 | 6.8 | 7.2 | 6.8 | 1.02 |
+| 1 | 0.929 | 0.929 | 0.893 | 0.922 | 0.873 | 0.907 | 5.3 | 6.3 | 5.3 | 1.01 |
+| 2 | 0.909 | 0.909 | 0.909 | 0.924 | 0.882 | 0.916 | 6.5 | 7.3 | 6.5 | 0.99 |
+| 3 | 1.000 | 0.957 | 1.000 | 0.926 | 0.879 | 0.918 | 5.2 | 5.6 | 5.2 | 0.98 |
+| 4 | 0.966 | 0.966 | 1.000 | 0.931 | 0.881 | 0.927 | 5.6 | 5.5 | 5.6 | 0.97 |
+| 5 | 0.857 | 0.857 | 0.905 | 0.920 | 0.880 | 0.924 | 7.3 | 6.5 | 7.3 | 0.97 |
+| 7 | 0.857 | 0.929 | 0.857 | 0.927 | 0.923 | 0.931 | 7.5 | 6.4 | 7.5 | 0.96 |
+| 10 | 0.895 | 0.895 | 0.895 | 0.931 | 0.927 | 0.935 | 6.6 | 6.5 | 6.6 | 0.96 |
+| 15 | 0.935 | 0.839 | 0.935 | 0.931 | 0.916 | 0.939 | 5.6 | 7.1 | 5.6 | 0.93 |
+| 20 | 0.833 | 1.000 | 0.889 | 0.914 | 0.886 | 0.930 | 5.7 | 6.2 | 5.7 | 0.93 |
+| 30 | 1.000 | 0.957 | 0.957 | 0.889 | 0.905 | 0.893 | 3.6 | 6.0 | 3.6 | 1.02 |
+| 40 | 0.870 | 0.957 | 0.870 | 0.882 | 0.923 | 0.886 | 6.3 | 4.7 | 6.3 | 0.98 |
+<!-- END GENERATED: events -->
 
 ### Rating actions (hier hold-outs by business days since the issuer's last action)
 
+<!-- BEGIN GENERATED: rating_events -->
 | scenario | since action bd | n | 90% coverage | Wilson | MAE bp |
 | --- | --- | --- | --- | --- | --- |
-| baseline | 0-5 | 8 | 0.500 | [0.215, 0.785] | 17.78 |
-| baseline | 6-20 | 22 | 0.955 | [0.782, 0.992] | 8.66 |
-| baseline | 21-60 | 81 | 0.840 | [0.745, 0.904] | 8.39 |
-| baseline | none within 60 | 4871 | 0.901 | [0.892, 0.909] | 6.71 |
-| downgrade_wave | 0-5 | 33 | 0.424 | [0.272, 0.592] | 16.38 |
-| downgrade_wave | 6-20 | 77 | 0.753 | [0.646, 0.836] | 10.42 |
-| downgrade_wave | 21-60 | 262 | 0.885 | [0.841, 0.919] | 7.39 |
-| downgrade_wave | none within 60 | 4555 | 0.908 | [0.899, 0.916] | 6.43 |
+| baseline | 0-5 | 8 | 0.500 | [0.215, 0.785] | 17.65 |
+| baseline | 6-20 | 22 | 0.955 | [0.782, 0.992] | 8.59 |
+| baseline | 21-60 | 81 | 0.864 | [0.773, 0.922] | 8.33 |
+| baseline | none within 60 | 4870 | 0.905 | [0.896, 0.913] | 6.68 |
+| downgrade_wave | 0-5 | 33 | 0.424 | [0.272, 0.592] | 16.30 |
+| downgrade_wave | 6-20 | 77 | 0.779 | [0.675, 0.857] | 10.32 |
+| downgrade_wave | 21-60 | 262 | 0.882 | [0.837, 0.915] | 7.35 |
+| downgrade_wave | none within 60 | 4554 | 0.911 | [0.902, 0.919] | 6.39 |
+<!-- END GENERATED: rating_events -->
 
 ### Hold-out MAE (bp) by group, baseline
 
+<!-- BEGIN GENERATED: mae_groups -->
 | group | n | hier | last_spread | last_price | matrix |
 | --- | --- | --- | --- | --- | --- |
-| all | 4982 | 6.76 | 10.54 | 14.47 | 20.45 |
-| <=5 | 3252 | 5.88 | 6.70 | 8.76 | 17.24 |
-| 6-20 | 1111 | 7.93 | 13.16 | 19.70 | 24.63 |
-| 21-60 | 420 | 8.96 | 21.47 | 33.04 | 26.62 |
-| >60 | 117 | 10.29 | 44.28 | 50.80 | 45.93 |
-| never | 82 | 9.96 | 23.09 | 23.09 | 23.09 |
-| illiquid (>60 and never) | 199 | 10.15 | 35.55 | 39.38 | 36.52 |
-| AAA | 1949 | 6.00 | 8.02 | 11.50 | 17.97 |
-| AA | 2260 | 7.02 | 11.03 | 14.85 | 20.52 |
-| A | 617 | 7.22 | 13.21 | 16.54 | 21.08 |
-| BBB | 147 | 9.76 | 23.19 | 37.18 | 36.10 |
-| BB and below | 9 | 28.50 | 43.58 | 48.30 | 242.14 |
-| AAA to AA- | 4209 | 6.55 | 9.63 | 13.30 | 19.34 |
-| A+ to A- | 617 | 7.22 | 13.21 | 16.54 | 21.08 |
-| BBB+ and below | 156 | 10.84 | 24.37 | 37.82 | 47.99 |
+| all | 4981 | 6.73 | 10.54 | 14.47 | 20.35 |
+| <=5 | 3252 | 5.85 | 6.70 | 8.76 | 17.24 |
+| 6-20 | 1111 | 7.89 | 13.16 | 19.70 | 24.63 |
+| 21-60 | 420 | 8.94 | 21.47 | 33.04 | 26.62 |
+| >60 | 116 | 9.87 | 44.66 | 51.28 | 41.72 |
+| never | 82 | 10.09 | 23.09 | 23.09 | 23.09 |
+| illiquid (>60 and never) | 198 | 9.96 | 35.73 | 39.61 | 34.01 |
+| AAA | 1949 | 5.98 | 8.02 | 11.50 | 17.97 |
+| AA | 2260 | 7.00 | 11.03 | 14.85 | 20.52 |
+| A | 617 | 7.23 | 13.21 | 16.54 | 21.08 |
+| BBB | 147 | 9.78 | 23.19 | 37.18 | 36.10 |
+| BB and below | 8 | 19.84 | 49.03 | 55.08 | 205.62 |
+| AAA to AA- | 4209 | 6.53 | 9.63 | 13.30 | 19.34 |
+| A+ to A- | 617 | 7.23 | 13.21 | 16.54 | 21.08 |
+| BBB+ and below | 155 | 10.30 | 24.52 | 38.11 | 44.85 |
+<!-- END GENERATED: mae_groups -->
 
 ### Hold-out 90% coverage by group, baseline (hier)
 
+<!-- BEGIN GENERATED: cov_groups -->
 | group | n | days | no interval | coverage | Wilson 95% | day-bootstrap 95% | spread width bp, mean / median | Winkler bp, mean |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| all | 4982 | 190 | 0 | 0.900 | [0.891, 0.908] | [0.888, 0.910] | 28.6 / 25.7 | 39.2 |
-| <=5 | 3252 | 190 | 0 | 0.897 | [0.886, 0.907] | [0.885, 0.908] | 24.4 / 24.0 | 34.3 |
-| 6-20 | 1111 | 190 | 0 | 0.901 | [0.882, 0.917] | [0.881, 0.919] | 34.0 / 33.3 | 46.2 |
-| 21-60 | 420 | 166 | 0 | 0.905 | [0.873, 0.929] | [0.874, 0.932] | 39.4 / 39.5 | 51.4 |
-| >60 | 117 | 88 | 0 | 0.932 | [0.871, 0.965] | [0.882, 0.973] | 45.1 / 41.4 | 51.8 |
-| never | 82 | 63 | 0 | 0.915 | [0.834, 0.958] | [0.852, 0.966] | 46.4 / 44.0 | 60.2 |
-| illiquid (>60 and never) | 199 | 123 | 0 | 0.925 | [0.879, 0.954] | [0.886, 0.958] | 45.6 / 42.5 | 55.2 |
-| AAA | 1949 | 190 | 0 | 0.918 | [0.905, 0.930] | [0.905, 0.932] | 27.0 / 24.8 | 36.0 |
-| AA | 2260 | 190 | 0 | 0.893 | [0.879, 0.905] | [0.876, 0.908] | 29.1 / 26.2 | 40.4 |
-| A | 617 | 190 | 0 | 0.887 | [0.859, 0.909] | [0.864, 0.908] | 29.3 / 25.7 | 39.7 |
-| BBB | 147 | 116 | 0 | 0.837 | [0.769, 0.888] | [0.765, 0.902] | 37.2 / 35.1 | 54.8 |
-| BB and below | 9 | 9 | 0 | 0.444 | [0.189, 0.733] | [0.125, 0.778] | 84.6 / 60.3 | 155.2 |
-| AAA to AA- | 4209 | 190 | 0 | 0.905 | [0.895, 0.913] | [0.892, 0.916] | 28.1 / 25.5 | 38.4 |
-| A+ to A- | 617 | 190 | 0 | 0.887 | [0.859, 0.909] | [0.864, 0.908] | 29.3 / 25.7 | 39.7 |
-| BBB+ and below | 156 | 118 | 0 | 0.814 | [0.746, 0.867] | [0.742, 0.884] | 39.9 / 35.7 | 60.6 |
+| all | 4981 | 190 | 0 | 0.904 | [0.895, 0.912] | [0.892, 0.914] | 28.7 / 25.7 | 39.1 |
+| <=5 | 3252 | 190 | 0 | 0.901 | [0.890, 0.910] | [0.889, 0.912] | 24.5 / 24.1 | 34.2 |
+| 6-20 | 1111 | 190 | 0 | 0.906 | [0.888, 0.922] | [0.889, 0.923] | 33.8 / 33.3 | 45.9 |
+| 21-60 | 420 | 166 | 0 | 0.907 | [0.876, 0.931] | [0.877, 0.934] | 39.2 / 39.2 | 51.2 |
+| >60 | 116 | 88 | 0 | 0.940 | [0.881, 0.970] | [0.890, 0.981] | 44.8 / 42.6 | 51.0 |
+| never | 82 | 63 | 0 | 0.915 | [0.834, 0.958] | [0.852, 0.966] | 48.5 / 46.1 | 60.6 |
+| illiquid (>60 and never) | 198 | 123 | 0 | 0.929 | [0.885, 0.957] | [0.890, 0.963] | 46.3 / 44.2 | 55.0 |
+| AAA | 1949 | 190 | 0 | 0.920 | [0.907, 0.931] | [0.906, 0.934] | 27.0 / 24.8 | 35.9 |
+| AA | 2260 | 190 | 0 | 0.898 | [0.885, 0.910] | [0.880, 0.913] | 29.2 / 26.1 | 40.3 |
+| A | 617 | 190 | 0 | 0.890 | [0.863, 0.912] | [0.867, 0.913] | 29.4 / 25.7 | 39.8 |
+| BBB | 147 | 116 | 0 | 0.837 | [0.769, 0.888] | [0.765, 0.902] | 37.1 / 35.2 | 55.1 |
+| BB and below | 8 | 8 | 0 | 0.875 | [0.529, 0.978] | [0.556, 1.000] | 75.3 / 59.3 | 97.1 |
+| AAA to AA- | 4209 | 190 | 0 | 0.908 | [0.899, 0.916] | [0.896, 0.920] | 28.2 / 25.5 | 38.3 |
+| A+ to A- | 617 | 190 | 0 | 0.890 | [0.863, 0.912] | [0.867, 0.913] | 29.4 / 25.7 | 39.8 |
+| BBB+ and below | 155 | 118 | 0 | 0.839 | [0.773, 0.888] | [0.772, 0.902] | 39.0 / 35.6 | 57.2 |
+<!-- END GENERATED: cov_groups -->
 
 ### Fair-value coverage and widths at 90%, baseline (all live bond-days)
 
+<!-- BEGIN GENERATED: fair -->
 | method | n | fair coverage | Wilson 95% | day-bootstrap 95% | spread width bp, mean / median | yield width bp, mean / median | price width pts, mean / median |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| hier | 68756 | 0.949 | [0.947, 0.951] | [0.941, 0.956] | 37.7 / 37.5 | 36.9 / 36.7 | 1.19 / 0.99 |
-| matrix | 68756 | 0.918 | [0.916, 0.921] | [0.903, 0.935] | 148.0 / 111.1 | 145.2 / 109.1 | 4.74 / 3.27 |
-| last_spread | 68756 | 0.908 | [0.906, 0.910] | [0.894, 0.919] | 90.0 / 63.7 | 88.2 / 62.5 | 2.77 / 1.73 |
-| last_price | 68756 | 0.909 | [0.906, 0.911] | [0.891, 0.925] | 113.3 / 98.2 | 111.1 / 96.3 | 3.55 / 2.40 |
+| hier | 68756 | 0.954 | [0.952, 0.955] | [0.945, 0.960] | 38.8 / 37.3 | 38.0 / 36.7 | 1.21 / 1.01 |
+| matrix | 68756 | 0.919 | [0.917, 0.921] | [0.902, 0.936] | 145.3 / 111.6 | 142.6 / 109.5 | 4.66 / 3.25 |
+| last_spread | 68756 | 0.908 | [0.906, 0.910] | [0.895, 0.919] | 91.0 / 64.1 | 89.3 / 63.0 | 2.80 / 1.73 |
+| last_price | 68756 | 0.910 | [0.908, 0.912] | [0.892, 0.926] | 115.6 / 98.7 | 113.4 / 96.6 | 3.63 / 2.40 |
+<!-- END GENERATED: fair -->
 
+## Benchmarks
+
+From `uv run ivengine bench` (full mode) on the laptop on mains power with nothing else running; the
+last column of the latency and scaling tables is the previous bench run (Step 07, same machine).
+
+<!-- BEGIN GENERATED: bench -->
 ### Environment
 
 | field | value |
@@ -665,61 +786,64 @@ The criteria were set before the evaluation runs. No parameter was tuned on eval
 
 | bonds | op | p50 ms | p95 ms | p99 ms | bonds/s (p50) | scalar loop bonds/s | speedup |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1000 | clean_price | 0.302 | 0.494 | 0.689 | 3.32e+06 | 9.89e+04 | 34.0 |
-| 1000 | risk | 0.411 | 0.489 | 0.537 | 2.43e+06 | 5.58e+04 | 38.0 |
-| 1000 | yield | 2.420 | 2.996 | 3.020 | 4.13e+05 | 2.86e+04 | 14.8 |
-| 1000 | flow build (once) | 144.2 |  |  | 6.94e+03 |  |  |
-| 10000 | clean_price | 5.690 | 6.260 | 6.352 | 1.76e+06 | 9.28e+04 | 18.8 |
-| 10000 | risk | 9.833 | 11.169 | 12.615 | 1.02e+06 | 5.24e+04 | 19.7 |
-| 10000 | yield | 46.481 | 48.142 | 48.191 | 2.15e+05 | 2.47e+04 | 7.1 |
-| 10000 | flow build (once) | 1374.4 |  |  | 7.28e+03 |  |  |
-| 100000 | clean_price | 77.898 | 79.421 | 79.456 | 1.28e+06 |  |  |
-| 100000 | risk | 129.393 | 137.991 | 138.886 | 7.73e+05 |  |  |
-| 100000 | yield | 563.251 | 669.825 | 684.406 | 1.78e+05 |  |  |
-| 100000 | flow build (once) | 14279.2 |  |  | 7e+03 |  |  |
+| 1000 | clean_price | 0.248 | 0.307 | 0.348 | 4.03e+06 | 1.14e+05 | 35.5 |
+| 1000 | risk | 0.425 | 0.754 | 0.847 | 2.35e+06 | 6.69e+04 | 33.7 |
+| 1000 | yield | 2.213 | 2.531 | 3.308 | 4.52e+05 | 2.09e+04 | 21.4 |
+| 1000 | flow build (once) | 123.3 |  |  | 8.11e+03 |  |  |
+| 10000 | clean_price | 5.784 | 8.933 | 9.019 | 1.73e+06 | 9.47e+04 | 17.9 |
+| 10000 | risk | 9.336 | 11.564 | 13.954 | 1.07e+06 | 5.33e+04 | 19.3 |
+| 10000 | yield | 45.991 | 50.506 | 54.729 | 2.17e+05 | 2.59e+04 | 7.5 |
+| 10000 | flow build (once) | 1319.1 |  |  | 7.58e+03 |  |  |
+| 100000 | clean_price | 67.510 | 71.777 | 72.310 | 1.48e+06 |  |  |
+| 100000 | risk | 121.493 | 129.430 | 130.655 | 8.23e+05 |  |  |
+| 100000 | yield | 539.419 | 571.752 | 576.204 | 1.85e+05 |  |  |
+| 100000 | flow build (once) | 13988.8 |  |  | 7.15e+03 |  |  |
 
-### Engine latency, Step 05b bench run (horizon 120 business days), with Step 05 p50
+### Engine latency (horizon 120 business days)
 
-| live bonds | timing | unit | n | p50 | p95 | p99 | Step 05 p50 |
+| live bonds | timing | unit | n | p50 | p95 | p99 | previous bench p50 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 390 | value cold | s | 3 | 2.05 | 2.06 | 2.07 | 3.50 |
-| 390 | value cold, no intervals | s | 3 | 0.59 | 0.59 | 0.59 | 1.01 |
-| 390 | value warm | ms | 20 | 9.1 | 9.9 | 10.2 | 13.9 |
-| 390 | value incremental | ms | 20 | 12.9 | 14.4 | 14.5 | 22.5 |
-| 390 | holdout per day | ms | 20 | 17.7 | 19.2 | 19.7 | 29.6 |
-| 1767 | value cold | s | 1 | 3.83 | 3.83 | 3.83 | 5.99 |
-| 1767 | value cold, no intervals | s | 1 | 1.19 | 1.19 | 1.19 | 1.81 |
-| 1767 | value warm | ms | 10 | 39.8 | 43.3 | 44.0 | 55.5 |
-| 1767 | value incremental | ms | 20 | 46.0 | 50.5 | 54.8 | 75.6 |
-| 1767 | holdout per day | ms | 20 | 38.5 | 42.3 | 44.3 | 61.4 |
-| 9259 | value cold | s | 1 | 17.09 | 17.09 | 17.09 | 25.11 |
-| 9259 | value cold, no intervals | s | 1 | 5.66 | 5.66 | 5.66 | 8.82 |
-| 9259 | value warm | ms | 10 | 189.5 | 319.5 | 392.1 | 246.3 |
-| 9259 | value incremental | ms | 20 | 236.9 | 278.4 | 426.6 | 258.2 |
-| 9259 | holdout per day | ms | 20 | 182.4 | 201.6 | 206.0 | 193.7 |
+| 390 | value cold | s | 3 | 2.47 | 2.52 | 2.52 | 3.66 |
+| 390 | value cold, no intervals | s | 3 | 0.68 | 0.78 | 0.79 | 0.91 |
+| 390 | value warm | ms | 20 | 9.3 | 14.0 | 19.8 | 15.0 |
+| 390 | value incremental | ms | 20 | 16.7 | 22.6 | 23.9 | 23.9 |
+| 390 | holdout per day | ms | 20 | 17.5 | 28.4 | 28.7 | 32.3 |
+| 390 | hold-out history in cold start (cold minus no intervals) | s |  | 1.79 |  |  | 72% of cold |
+| 1767 | value cold | s | 1 | 4.78 | 4.78 | 4.78 | 5.58 |
+| 1767 | value cold, no intervals | s | 1 | 1.53 | 1.53 | 1.53 | 1.55 |
+| 1767 | value warm | ms | 10 | 38.2 | 44.7 | 46.8 | 44.7 |
+| 1767 | value incremental | ms | 20 | 51.8 | 70.1 | 80.3 | 59.4 |
+| 1767 | holdout per day | ms | 20 | 46.8 | 55.6 | 55.9 | 48.5 |
+| 1767 | hold-out history in cold start (cold minus no intervals) | s |  | 3.26 |  |  | 68% of cold |
+| 9259 | value cold | s | 1 | 20.33 | 20.33 | 20.33 | 21.95 |
+| 9259 | value cold, no intervals | s | 1 | 6.31 | 6.31 | 6.31 | 6.74 |
+| 9259 | value warm | ms | 10 | 209.5 | 363.4 | 453.7 | 225.9 |
+| 9259 | value incremental | ms | 20 | 308.6 | 570.2 | 577.4 | 326.1 |
+| 9259 | holdout per day | ms | 20 | 229.6 | 270.8 | 276.5 | 237.7 |
+| 9259 | hold-out history in cold start (cold minus no intervals) | s |  | 14.02 |  |  | 69% of cold |
 
 ### Scaling exponent b (time ~ live bonds^b, p50)
 
-| timing | b | Step 05 b |
+| timing | b | previous bench b |
 | --- | --- | --- |
-| holdout_per_day | 0.74 | 0.60 |
-| value_cold | 0.67 | 0.63 |
-| value_cold_no_intervals | 0.72 | 0.69 |
-| value_incremental | 0.92 | 0.77 |
-| value_warm | 0.96 | 0.91 |
+| holdout_per_day | 0.81 | 0.64 |
+| value_cold | 0.67 | 0.57 |
+| value_cold_no_intervals | 0.71 | 0.64 |
+| value_incremental | 0.92 | 0.83 |
+| value_warm | 0.98 | 0.86 |
 
-### Full backtest wall time per scenario (one task, 4 methods, 190 days, sequential)
+### Full backtest wall time per scenario (one task, 4 methods, sequential)
 
-| scenario | seconds | Step 05 seconds |
-| --- | --- | --- |
-| baseline | 50.4 | 63.6 |
-| calm | 50.3 | 65.0 |
-| rate_shock | 51.4 | 63.8 |
-| credit_stress | 50.6 | 66.1 |
-| liquidity_drought | 43.5 | 56.2 |
-| dirty_data | 51.3 | 63.7 |
-| downgrade_wave | 52.5 | 67.6 |
+| scenario | seconds |
+| --- | --- |
+| baseline | 43.9 |
+| calm | 43.4 |
+| rate_shock | 43.5 |
+| credit_stress | 43.8 |
+| liquidity_drought | 38.6 |
+| dirty_data | 44.1 |
+| downgrade_wave | 46.3 |
+| issuer_repricing | 45.1 |
 
-Bench total: 516 s, mode full.
-
-Backtest: 25 tasks, 2104 task-seconds.
+Bench total: 532 s, mode full.
+<!-- END GENERATED: bench -->

@@ -50,7 +50,8 @@ def test_plan_has_no_duplicates_and_variants_run_hier_only() -> None:
     assert keys == ["baseline/seed11/full", "baseline/seed12/full", "baseline/seed11/no_vol_filter"]
     assert tasks[-1].methods == ("hier",)
     full = plan_tasks(BacktestConfig())
-    assert len({t.key for t in full}) == len(full) == 25
+    # 8 scenarios + 8 more robustness seeds + 6 ablations + 4 filter comparisons
+    assert len({t.key for t in full}) == len(full) == 26
 
 
 def test_smoke_backtest_on_a_small_market_runs_under_20_seconds() -> None:

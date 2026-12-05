@@ -12,6 +12,9 @@ Each map is strictly increasing (spread -> eay -> yield) or strictly decreasing 
 a spread lies in the spread interval exactly when its yield lies in the yield interval and exactly
 when its price lies in the price interval: coverage transfers without loss.
 
+A spread bound with curve_eay + bound <= -1 has no yield (the effective annual yield must exceed
+-100%): its yield and price bounds are NaN and the bond gets INTERVAL_BOUND_INVALID.
+
 Grade from the half-width of the ``grade_level`` yield interval: A, B, C up to the configured bp
 thresholds, D above them or when no finite interval exists.
 """
@@ -37,7 +40,8 @@ def level_tag(level: float) -> str:
 
 def yield_from_spread(spread: FloatArray, curve_eay: FloatArray, freq: FloatArray) -> FloatArray:
     eay = curve_eay + spread
-    with np.errstate(invalid="ignore"):
+    # np.where evaluates both branches: log1p(-1) would warn about a division by zero.
+    with np.errstate(invalid="ignore", divide="ignore"):
         out: FloatArray = np.where(eay > -1.0, freq * np.expm1(np.log1p(eay) / freq), np.nan)
     return out
 
@@ -83,6 +87,13 @@ def interval_block(
         hi = np.where(ok, spread + width, np.nan)
         y_lo = yield_from_spread(lo, curve_eay, freq)
         y_hi = yield_from_spread(hi, curve_eay, freq)
+        # A finite spread bound whose effective annual yield is at or below -1 has no yield or
+        # price: say so instead of leaving a silent NaN.
+        out_of_domain = np.isfinite(curve_eay) & (
+            (np.isfinite(lo) & ~np.isfinite(y_lo)) | (np.isfinite(hi) & ~np.isfinite(y_hi))
+        )
+        for bad in np.flatnonzero(out_of_domain).tolist():
+            flag_sets[bad].add(fl.INTERVAL_BOUND_INVALID)
         cols[f"spread_lo_{tag}"] = lo
         cols[f"spread_hi_{tag}"] = hi
         cols[f"yield_lo_{tag}"] = y_lo
