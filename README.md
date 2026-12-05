@@ -35,8 +35,8 @@ below come from that suite.
 
 Runtime on GitHub `ubuntu-24.04` runners, from a cold Docker state (images removed and the build
 cache pruned, so the base images, the uv image and every wheel are downloaded): `make run` took
-44.3 to 61.6 s and the demo itself 16.8 to 36.3 s
-over 6 CI runs of commit 57655fa (runs 47504298048, 47504294819, 47504967749, 47504964807, 47505446779 and 47505445021; limit in the PDF: 3
+56.0 to 63.4 s and the demo itself 25.1 to 38.5 s
+over 2 CI runs of commit d4c9a97 (runs 47554203899 and 47554209650; limit in the PDF: 3
 minutes). These times assume a data-centre network. Most of a cold build is downloading, so on a
 slow connection the download dominates: on a residential link of about 70 KB/s a local cold build
 took 1361 s, of which 287 s pulling the uv image and 873 s downloading wheels. Pulling the two base
