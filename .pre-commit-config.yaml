@@ -1,0 +1,26 @@
+# Quality gates before each commit, using the locked environment (uv.lock).
+# Local hooks only: nothing is fetched from another repository, so there is no hook version to pin.
+# Enable with `pre-commit install`, run once with `pre-commit run --all-files`.
+minimum_pre_commit_version: "3.0.0"
+fail_fast: false
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --frozen ruff check .
+        language: system
+        pass_filenames: false
+        types_or: [python, pyi, toml]
+      - id: ruff-format
+        name: ruff format --check
+        entry: uv run --frozen ruff format --check .
+        language: system
+        pass_filenames: false
+        types_or: [python, pyi]
+      - id: mypy
+        name: mypy src
+        entry: uv run --frozen mypy src
+        language: system
+        pass_filenames: false
+        types_or: [python, pyi, toml]
