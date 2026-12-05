@@ -15,6 +15,7 @@ COMMANDS = [
     "value",
     "check-quote",
     "explain",
+    "serve",
     "demo",
     "simulate",
     "backtest",
