@@ -121,6 +121,42 @@ def test_kappa_is_recovered_on_synthetic_two_level_data() -> None:
     assert kappa == pytest.approx(4.0, rel=0.3)
 
 
+def test_kappa_moment_formulas_hold_exactly_on_noise_free_two_level_data() -> None:
+    # Two equally weighted residuals u_k +- a per issuer: rbar_k = u_k, within sum of squares
+    # 2 a^2 per issuer on 1 degree of freedom, so sigma2_eps = 2 a^2 and
+    # sigma2_u = mean(u_k^2) - sigma2_eps / 2 exactly.
+    u = np.linspace(-0.004, 0.004, 41)
+    a = 0.002  # kappa = 8e-6 / (5.6e-6 - 4e-6), about 5: inside [kappa_min, kappa_max]
+    issuer = np.repeat(np.arange(u.size), 2)
+    r = u[issuer] + np.tile([a, -a], u.size)
+    kappa, s2e, s2u, used = estimate_kappa(issuer, r, np.ones(r.size), u.size, IssuerConfig())
+    assert used == u.size
+    assert s2e == pytest.approx(2 * a * a, rel=1e-12)
+    assert s2u == pytest.approx(float(np.mean(u * u)) - a * a, rel=1e-12)
+    assert IssuerConfig().kappa_min < s2e / s2u < IssuerConfig().kappa_max
+    assert kappa == pytest.approx(s2e / s2u, rel=1e-12)
+
+
+def test_kappa_estimates_are_centred_on_the_truth_over_seeds() -> None:
+    # Mean over 20 seeds within 3 standard errors (of that mean) of the true values.
+    sigma_u, sigma_e, k_issuers, per = 0.002, 0.004, 600, 6
+    est = []
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        issuer = np.repeat(np.arange(k_issuers), per)
+        u = rng.normal(0, sigma_u, k_issuers)
+        w = rng.uniform(0.5, 2.0, issuer.size)
+        r = u[issuer] + rng.normal(0, 1, issuer.size) * sigma_e / np.sqrt(w)
+        kappa, s2e, s2u, _ = estimate_kappa(issuer, r, w, k_issuers, IssuerConfig())
+        est.append((kappa, s2e / sigma_e**2, s2u / sigma_u**2))
+    x = np.array(est)
+    mean = x.mean(axis=0)
+    se = x.std(axis=0, ddof=1) / np.sqrt(len(x))
+    for m, s, truth in zip(mean, se, (4.0, 1.0, 1.0), strict=True):
+        assert abs(m - truth) < 3 * s, (m, s, truth)
+    assert se[0] < 0.15 and se[2] < 0.03  # the bands are tight, not wide
+
+
 def test_kappa_falls_back_with_too_few_issuers() -> None:
     issuer = np.array([0, 0, 1, 1])
     k, *_ = estimate_kappa(

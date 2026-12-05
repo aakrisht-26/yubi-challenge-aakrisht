@@ -155,8 +155,10 @@ def standard_market(
     seed: int = 0,
     ratings: tuple[str, ...] = ("AAA", "AA", "A"),
     trade_prob: float = 0.5,
+    noise: float = 0.0003,
 ) -> MiniMarket:
-    """Issuers cycling through ``ratings`` and 3 sectors, 2 bonds each, noisy trades."""
+    """Issuers cycling through ``ratings`` and 3 sectors, 2 bonds each, trades with spread noise
+    of standard deviation ``noise`` (0 gives exact prints; the random draws are the same)."""
     rng = np.random.default_rng(seed)
     days = business_days(dt.date(2025, 3, 3), n_days)
     sectors = ["PSU", "NBFC", "Bank"]
@@ -183,7 +185,7 @@ def standard_market(
                 spread = (
                     BASE_SPREAD[rating_of[s.issuer]]
                     + issuer_effect[s.issuer]
-                    + rng.normal(0, 0.0003)
+                    + noise * rng.normal(0, 1.0)
                 )
                 mm.trades.append(
                     Trade(f"T{tid:06d}", d, s.isin, spread, float(rng.choice([1e7, 5e7, 2e8])))
