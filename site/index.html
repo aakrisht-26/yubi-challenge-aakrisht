@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IVE: Illiquid Valuation Engine</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.5;
+         max-width: 46rem; margin: 2.5rem auto; padding: 0 1rem; color: #1f2328; }
+  h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
+  h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  .lead { color: #57606a; margin-top: 0; }
+  a { color: #0969da; }
+  .primary { display: inline-block; margin: 0.6rem 0; padding: 0.5rem 0.9rem; border-radius: 6px;
+             background: #0969da; color: #fff; text-decoration: none; font-weight: 600; }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: 0.9em; background: #f6f8fa;
+         padding: 0.1em 0.3em; border-radius: 4px; }
+  ul { padding-left: 1.2rem; }
+  footer { margin-top: 2.5rem; color: #57606a; font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<h1>IVE: Illiquid Valuation Engine</h1>
+<p class="lead">Daily fair values for bonds that rarely trade, each with prediction intervals whose
+coverage is measured on hold-out trades.</p>
+
+<p>IVE values fixed-rate bonds that trade rarely or not at all. For every live bond as of a date it
+estimates a fair yield, spread, clean and dirty price and risk measures from sparse trade prints, a
+daily risk-free curve and point-in-time issuer ratings. Each estimate comes with conformal
+prediction intervals at 50, 80, 90, 95 and 99%, a grade and flags whenever the data cannot support
+a number.</p>
+
+<a class="primary" href="report.html">View the sample report</a>
+
+<p>The report is the output of <code>ivengine demo</code>, run in the project's Docker image by the
+Pages workflow on the latest commit of <code>main</code>. Its market is simulated with a fixed
+seed (real Indian OTC trade data is not freely available); the engine never reads the simulator's
+ground truth. The run's <a href="summary.json">summary.json</a> is published next to it.</p>
+
+<h2>Links</h2>
+<ul>
+  <li><a href="https://github.com/aakrisht-26/yubi-challenge-aakrisht">Source repository</a></li>
+  <li><a href="https://github.com/aakrisht-26/yubi-challenge-aakrisht#quick-start">Quick start</a>
+    (<code>make run</code>)</li>
+  <li><a href="https://github.com/aakrisht-26/yubi-challenge-aakrisht#evaluating-your-own-data">Evaluating your own data</a></li>
+  <li><a href="https://github.com/aakrisht-26/yubi-challenge-aakrisht#run-as-a-service">Run as a service</a>
+    (REST API)</li>
+  <li><a href="https://github.com/aakrisht-26/yubi-challenge-aakrisht#architecture">Architecture</a></li>
+  <li><a href="https://github.com/aakrisht-26/yubi-challenge-aakrisht#headline-results">Headline results</a></li>
+  <li><a href="https://github.com/aakrisht-26/yubi-challenge-aakrisht#testing">Testing</a></li>
+  <li><a href="https://github.com/aakrisht-26/yubi-challenge-aakrisht#documentation-and-known-limitations">Documentation and known limitations</a></li>
+  <li><a href="https://github.com/aakrisht-26/yubi-challenge-aakrisht/blob/main/docs/adr/README.md">Decision records (docs/adr)</a></li>
+</ul>
+
+<footer>MIT licensed. Aakrisht Yadav.</footer>
+</body>
+</html>
