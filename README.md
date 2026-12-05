@@ -233,7 +233,7 @@ seeds each:
     uv run pytest -q -m slow           # backtest, bench, demo, long properties (two CI jobs)
     uv run pytest tests/parity -q      # QuantLib 1.44 parity
 
-586 tests: unit (428), invariants with Hypothesis (14), edge (74), adversarial (11), parity (47)
+590 tests: unit (432), invariants with Hypothesis (14), edge (74), adversarial (11), parity (47)
 and architecture (12). CI combines coverage from the three test jobs and fails under 95%.
 
 Invariants proven by tests:
