@@ -13,6 +13,11 @@ deterministic: the same commit gives byte-identical metrics.json and CSV files f
 The benchmark tables at the end are from the Step 05b bench run; Step 06b did not change the
 performance-relevant code paths except the extended calibration window.
 
+CI note: from Step 06 until commit efa6f58 the combined-coverage gate (95%) could not fail, because
+its output went through `tee` without `pipefail`. Combined coverage was 97% on every merged commit
+of Steps 06 and 07 and is 96% since efa6f58; it was below 95% (93%) only on two intermediate Step
+07b commits, which were never merged, so no result above changes.
+
 ## Acceptance checks (Step 06b)
 
 The criteria were set before the evaluation runs. No parameter was tuned on evaluation days.

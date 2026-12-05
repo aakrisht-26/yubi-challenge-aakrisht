@@ -33,9 +33,10 @@ standard 260-business-day market (about 425 bonds, rate shock on day 130, credit
 190), 7 scenarios, 5 seeds and the ablations, evaluated on business days 70 to 259. All results
 below come from that suite.
 
-Runtime on GitHub `ubuntu-24.04` runners, cold build included: `make run` took 52.9
-to 112.0 s and the demo itself 34.2 to 84.6 s over seven CI runs
-of the previous 260-day default demo (limit in the PDF: 3 minutes); the shorter demo is faster.
+Runtime on GitHub `ubuntu-24.04` runners, cold build included: `make run` took 44.3
+to 61.6 s and the demo itself 16.8 to 36.3 s over six CI runs of
+this demo (runs 47504294819, 47504298048, 47504964807, 47504967749, 47505445021 and
+47505446779; limit in the PDF: 3 minutes).
 Outputs stay inside the container unless you export
 them:
 
