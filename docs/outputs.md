@@ -28,8 +28,32 @@ supported are empty (NaN) and the `flags` column says why.
 | `validate --data DIR [--out DIR]` | loads the four files, prints the data quality report; writes data_quality.json with `--out` |
 | `value --data DIR --asof DATE [--method hier] [--levels 0.5,0.9] --out DIR` | values every live bond; writes the files below |
 | `check-quote --data DIR --asof DATE --isin X --price P` | conformal p-value, verdict and the bond's 90% clean-price range |
+| `explain --data DIR --asof DATE --isin X [--json]` | the full decomposition of one bond's hier valuation (below) |
 | `demo [--full] [--out DIR] [--jobs N]` | the end-to-end demo on simulated data (stages below) |
+| `config show [--json]` | every engine setting with its value; settings changed by `--set` are marked with their default |
+| `generalize [--jobs N] [--variants a,b]` | the generalization study of docs/generalization.md |
 | `simulate`, `backtest`, `bench` | the simulator, the full walk-forward validation and the benchmarks |
+
+**Configuration overrides.** `value`, `check-quote`, `explain`, `demo`, `backtest` and `config`
+accept `--set section.field=value`, repeatable, for any field of `EngineConfig` (the keys are
+the paths `ivengine config show` prints), for example
+`--set uncertainty.aci_gamma=0.01 --set surface.lookback_days=40`. Each value is parsed with the
+field's type (bool `true`/`false`, integer, finite number, text, comma-separated tuple, `none`
+for an optional field) and checked against the value rules (positive windows, levels in (0, 1),
+increasing edges and similar). An unknown key, a section name, an unparseable value or a value
+that breaks a rule stops the command with exit 2 and names the key; unknown keys get the closest
+valid ones as suggestions. The settings that differ from the defaults are written to
+summary.json as `config_overrides` (and to the backtest's metrics.json when any are set).
+
+**explain.** For one bond and date it prints, in this order: the curve quote date, model and the
+risk-free rate at the bond's tenor; the surface components (rating effect with its status and
+window weight, sector, seniority and tenor term with d0 and d1); the rating-band and global level
+index; the issuer effect with its shrinkage weight W / (W + kappa); the bond residual as
+rho^lag x s x e_last with each factor; the point spread (checked to equal the sum of its
+components), yield and prices; every variance term of sigma_hat; the stress factor, the
+calibration set and its n; per level the adaptive alpha, the rung of the calibration ladder, the
+quantile, the half-width and the clean-price interval; the grade; and every flag with its meaning.
+`--json` prints the same content as JSON.
 
 Exit codes: 0 success; 2 usage error (bad argument, unknown ISIN, a bond not alive on the date);
 3 the input failed structural validation (every problem is listed with file, row, column and
@@ -68,7 +92,7 @@ docs/validation.md: 7 scenarios, 5 seeds, ablations, comparison runs, business d
 | `valuations.csv` | one row per live bond, columns below |
 | `valuations.json` | the same rows as `valuations`, plus `asof`, `method`, `levels`, `columns`, `meta` (data and config sha256) and `diagnostics` (curve, issuer shrinkage, residual dynamics, level index, stress factor) |
 | `data_quality.json` | structural errors (empty when the run succeeded), quarantined rows with file, row, key and reason, exact duplicates removed per file |
-| `summary.json` | headline counts, timings per stage, environment, `config_sha256`, `data_sha256`; the demo adds the backtest headline, accuracy against the baselines, coverage per level and the quote check |
+| `summary.json` | headline counts, timings per stage, environment, `config_sha256`, `data_sha256`, `config_overrides`; the demo adds the backtest headline, accuracy against the baselines, coverage per level and the quote check |
 | `report.html` | one self-contained offline page (no external resources), sections below |
 | `backtest/*.csv` | demo only: the backtest tables of docs/validation.md for the demo run |
 | `data/` | demo only: the simulated input files and the simulator's fair values |

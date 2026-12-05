@@ -17,7 +17,9 @@ Module layering, data flow and caching are described in [architecture.md](archit
 ## 2. Risk-free curve (`curves/`, `CurveConfig`)
 
 Each quote is converted to an effective annual yield with its own compounding frequency f:
-eay = (1 + y/f)^f - 1.
+eay = (1 + y/f)^f - 1. A quote whose eay is not a finite number (a yield so large that the
+compounding overflows) carries no information and is left out of its date's fit; with fewer than
+3 usable quotes the date has no curve.
 
 For each quote date the curve is Nelson-Siegel on effective annual yields:
 
@@ -58,6 +60,8 @@ For each trade, with settlement on the trade date:
     spread = eay - curve_eay(trade date)(tau)
 
 A trade is dropped and counted if there is no curve, or if no valid yield produces its price.
+A price so extreme that its eay is not a finite number above -1 (a yield at the bottom of its
+domain, y = -f, or one whose compounding overflows) counts as a price without a valid yield.
 
 **Outlier stage (a):** in a bond-day with 3 or more prints, a print is dropped if it is more
 than `intraday_outlier_bp` from the notional-weighted median of that bond-day.

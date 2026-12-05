@@ -10,14 +10,14 @@
 
 ## 1. Problem Definition
 
-- **Understanding of the problem:** most Indian corporate bonds rarely trade, yet must be marked daily, each with a fair value and a range that holds its next traded spread with a stated probability. Fair value is never observed, only sparse noisy prints, so calibration targets those.
+- **Understanding of the problem:** most Indian corporate bonds rarely trade, yet must be marked daily, each with a fair value and a range that holds its next traded spread with stated probability. Fair value is never observed, only sparse noisy prints, so calibration targets those.
 
 ## 2. Solution Approach with usecase
 
 - **Step by step, from the user's point of view:**
-  1. An analyst runs `value --asof` on the day's files: yield, spread, price, risk, 50 to 99% ranges, grade and flags per bond.
+  1. `value --asof` on the day's files gives yield, spread, price, risk, 50 to 99% ranges, grade and flags per bond.
   2. Before booking a dealer quote, `check-quote` gives a conformal p-value.
-  3. For collateral, the lower 90% price bound is a defensible haircut.
+  3. For collateral, the lower 90% price bound gives a defensible haircut.
 - **Decision trade-offs and rationale:**
   - next-trade spread as target: observable, so coverage is testable;
   - conformal over parametric intervals: finite-sample coverage without a distributional assumption;
@@ -26,7 +26,7 @@
 
 ## 3. User Interface Design wherever applicable
 
-- CLI: `validate`, `value`, `check-quote`, `demo`, `backtest`, `bench`; exit codes 0, 2, 3, 4.
+- CLI: `validate`, `value`, `check-quote`, `explain`, `demo`, `backtest`, `bench`; `--set` overrides settings; exit codes 0, 2, 3, 4.
 - `report.html`: one offline page: sortable valuations, fan charts, calibration, coverage and error by staleness, event windows, data quality, quote check.
 - Machine-readable: `valuations.csv`, `valuations.json`, `summary.json`, `data_quality.json`.
 
@@ -43,7 +43,7 @@
 
 ## 6. Empirical Benchmarks & Performance Metrics
 
-- **Results** on a seeded synthetic market; ground truth only scores the backtest, the engine never reads it (hold-outs, business days 70 to 259):
+- **Results** on a seeded synthetic market; the engine never reads its ground truth (hold-outs, days 70 to 259):
 
 | | 50% | 90% | 99% | hier MAE | last_spread MAE |
 | --- | --- | --- | --- | --- | --- |
@@ -52,18 +52,19 @@
 
   Baseline 90% day-bootstrap [0.888, 0.910]; >60-day bonds 0.932, never-traded 0.915. hier beats last_spread in all 7 scenarios (DM p ≤ 3e-04).
 
-- **Latency** at 9259 bonds: cold `value()` 21.95 s, warm p50 / p99 225.9 / 453.8 ms, `holdout()` 237.7 ms per day. Batch yield solving: 157,597 bonds/s at 100k, 12x a scalar loop.
-- **Environment and data:** laptop on mains power, 12th Gen Intel(R) Core(TM) i7-12650H, 16 threads, Python 3.12.13. Seed 20261206, 260 business days, 120 issuers.
+- **Generalization:** unchanged defaults on 12 unseen simulator variants, 3 new seeds each: 90% coverage 0.892 to 0.905, hier best everywhere; illiquid intervals over-cover with short history.
+- **Latency** at 9259 bonds: cold `value()` 21.95 s, warm p50 / p99 225.9 / 453.8 ms, `holdout()` 237.7 ms per day.
+- **Environment and data:** laptop on mains power, 12th Gen Intel(R) Core(TM) i7-12650H, 16 threads, Python 3.12.13. Seed 20261206; 260 business days, 120 issuers.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 
-- **Trade-offs:** rating bands cost a little accuracy when every rating moves alike (kappa kept at 5); never-traded intervals are conservative, accepted.
+- **Trade-offs:** rating bands cost a little accuracy when every rating moves alike; never-traded intervals are conservative.
 - **10x scale:** time grows as n^0.57 cold and n^0.86 warm. Bottlenecks: Python cash-flow construction runs at 5,779 bonds/s against 1,126,061 bonds/s batch pricing; the hold-out history is 69% of a cold start (15.21 of 21.95 s, 9259 bonds). Remedy: vectorized schedule generation and per-bond flow caching across days (schedules are static), incremental daily state persisted between runs, parallel fold refits.
 
 ## 8. AI Assistance Audit Log (Mandatory)
 
 - **Tools:** Claude Code with Claude Opus 5.5 implemented the code; Claude (Opus 5.5) in a separate chat planned steps, wrote specifications and reviewed reports; QuantLib was the independent numerical reference.
 - **Incidents:**
-  - Overflow cap: the yield solver read an overflowed price as "above target" and returned -8.257502 instead of -8.277387. Found in code review; fixed with log-sum-exp.
+  - Overflow cap: the yield solver read an overflowed price as "above target" and returned -8.257502 instead of -8.277387. Found in review; fixed with log-sum-exp.
   - Weekend lookahead: Saturday valuations used Monday trades. A test caught it; calendar ordinals now decide inclusion.
   - Pooled fallback: the planning specification let groups under 50 scores borrow the pooled quantile; stale bonds covered 0.82 until a per-group report exposed it. A per-group ladder lifted them to 0.932.
