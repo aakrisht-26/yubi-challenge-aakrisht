@@ -20,18 +20,19 @@
 ## 3. User Interface Design wherever applicable
 
 - CLI: `validate`, `value`, `check-quote`, `explain`, `demo`, `backtest`, `bench`; `--set` overrides settings.
+- REST: `ivengine serve` (FastAPI): `/value`, `/explain`, `/check-quote`, `/bonds`, `/health`, OpenAPI at `/docs`.
 - `report.html` (offline): valuations, fan charts, calibration, coverage by staleness, event windows, quote check; plus CSV and JSON outputs.
 
 ## 4. System Architecture & Technical Approach
 
 - **Formulation:** yield = risk-free curve + spread (effective annual); spread = surface (rating, sector, seniority, tenor, rolled by rating-band level indices) + shrunk issuer effect + decayed bond residual. Interval ŝ ± q·σ̂·m, q the ⌈(n+1)(1-α)⌉-th of n scores of the bond's staleness group: split conformal gives 1-α ≤ P(cover) ≤ 1-α+1/(n+1) under exchangeability. A stress factor m and adaptive conformal inference handle drift (long-run guarantee, Gibbs and Candes 2021, not per day).
-- **Algorithms:** padded cash-flow arrays price 1,481,264 bonds/s; profiled Nelson-Siegel reduces the fit to a one-dimensional search over lambda; ridge plus PAV keeps spreads monotone in rating; outliers are rejected unless another print of the issuer corroborates them; daily fits are memoized.
+- **Algorithms:** padded cash-flow arrays price 1,481,264 bonds/s; profiled Nelson-Siegel searches only lambda; ridge plus PAV keeps spreads monotone in rating; outliers are rejected unless another print of the issuer corroborates them; daily fits are memoized.
 
 ## 5. Invariants, Concurrency & Edge Conditions
 
 - **Invariants:** QuantLib parity on 3,400 bonds; price decreasing in yield; no lookahead; same output in any call order; nested intervals; exact transfer to price; NaN plus flag, never a fake bound.
 - **Concurrency:** isolated processes; byte-identical output for any `--jobs`; atomic writes.
-- **Edge cases:** fat fingers, issuer repricings without rating action, duplicates, no trades, weekends, defaults, single-bond markets, shocks, liquidity drought.
+- **Edge cases:** fat fingers, unannounced issuer repricings, duplicates, no trades, weekends, defaults, single-bond markets, shocks, liquidity drought.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 

@@ -42,6 +42,7 @@ The design choices behind them are recorded in [docs/adr/](docs/adr/README.md).
 
 - [Quick start](#quick-start)
 - [Evaluating your own data](#evaluating-your-own-data)
+- [Run as a service](#run-as-a-service)
 - [Architecture](#architecture)
 - [Repository layout](#repository-layout)
 - [Headline results](#headline-results)
@@ -174,6 +175,49 @@ with `--set section.field=value` (repeatable, on `value`, `check-quote`, `explai
 `backtest`); `ivengine config show` lists every setting, and unknown or mistyped keys stop the
 command with exit 2. The changed settings are recorded in `summary.json`.
 
+## Run as a service
+
+`ivengine serve --data DIR` serves the same engine over HTTP (FastAPI). The data directory is
+loaded and validated once at startup and only read; every request values it as of its own date,
+using only records dated on or before that date, through the same code as the CLI, so the
+numbers are identical. Interactive OpenAPI documentation is at `/docs`.
+
+| endpoint | what it returns |
+| --- | --- |
+| `GET /health` | status, version, bonds, clean trades, quarantined rows, first and last quote date |
+| `GET /bonds` | the static data of every bond (bonds.csv) |
+| `POST /value` | `{"asof": "2025-12-30", "isins": [...], "levels": [...]}` (`isins` and `levels` optional): one valuation per bond with the columns of valuations.csv, the per-level intervals in `intervals` |
+| `GET /explain/{isin}?asof=2025-12-30` | the decomposition of `ivengine explain --json` |
+| `POST /check-quote` | `{"asof": "2025-12-30", "isin": "...", "price": 95.07}`: the conformal p-value and verdict of `ivengine check-quote` |
+
+A malformed body or date, a level outside (0, 1) and a non-positive price give 422 with the
+field and the reason; an ISIN that is not in bonds.csv gives 404; a bond that is not alive on the
+date gives 422. Numbers the engine cannot support are `null` and the `flags` field says why.
+Requests that run the engine are served one at a time, because its daily-fit caches are shared.
+Field-by-field description: [docs/outputs.md](docs/outputs.md#rest-service).
+
+In the container, with the data mounted read-only (Windows PowerShell):
+
+```powershell
+docker build -t yubi-ive:local .
+docker run --rm -p 8000:8000 -v "C:\path\to\data:/data:ro" yubi-ive:local serve --data /data --host 0.0.0.0 --port 8000
+Invoke-RestMethod http://localhost:8000/health
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/value -ContentType "application/json" -Body '{"asof": "2025-06-30", "isins": ["INE001A07011"]}'
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/check-quote -ContentType "application/json" -Body '{"asof": "2025-06-30", "isin": "INE001A07011", "price": 101.10}'
+```
+
+POSIX shell:
+
+    docker run --rm -p 8000:8000 -v /path/to/data:/data:ro yubi-ive:local serve --data /data --host 0.0.0.0
+    curl -s http://localhost:8000/health
+    curl -s -X POST http://localhost:8000/value -H 'content-type: application/json' \
+      -d '{"asof": "2025-06-30", "isins": ["INE001A07011"]}'
+
+Then open http://localhost:8000/docs. Without Docker: `uv run ivengine serve --data DIR`
+(default host 127.0.0.1, port 8000). `--host 0.0.0.0` is needed inside a container so that the
+published port reaches the server; outside a container keep the default, which accepts local
+connections only.
+
 ## Architecture
 
 Valuation pipeline (one call to `engine.value(asof, market)`):
@@ -220,14 +264,15 @@ formulas in [docs/methodology.md](docs/methodology.md).
       uncertainty/  conformal quantiles, calibration ladder, ACI, volatility filter, intervals
       engine.py     value(), holdout() and check_quote(): the public valuation API
       explain.py    the decomposition of one valuation (ivengine explain)
+      service.py    the REST service (ivengine serve, FastAPI)
       overrides.py  --set parsing and validation against EngineConfig
       backtest/     walk-forward evaluation, metrics, statistical tests, scenarios, the
                     generalization study (reads ground truth)
       sim/          seeded synthetic market with ground truth (never imported by the engine side)
       report/       output files, inline-SVG charts, report.html, the demo pipeline
       bench/        latency and throughput benchmarks, environment record
-      cli.py        validate, value, check-quote, explain, demo, simulate, backtest, generalize,
-                    config, bench
+      cli.py        validate, value, check-quote, explain, serve, demo, simulate, backtest,
+                    generalize, config, bench
       config.py     every methodological setting, with documented defaults
     tests/          unit, invariants, edge, adversarial, parity, architecture
     tools/          render_docs.py: writes the numbers of the docs from the output files;

@@ -25,6 +25,15 @@ its defaults and every validation number are unchanged.
   writes CycloneDX SBOMs with `uv export`, uploads both as an artifact and writes the findings to
   the job summary (`tools/audit_summary.py`, with unit tests). Report only; it never fails the
   build (reason in the README).
+- REST service ([#11](https://github.com/aakrisht-26/yubi-challenge-aakrisht/pull/11)):
+  `ivengine serve --data DIR [--host] [--port]`, a FastAPI application over the same engine
+  functions as the CLI, with `GET /health`, `GET /bonds`, `POST /value`, `GET /explain/{isin}`
+  and `POST /check-quote`, Pydantic response models following docs/outputs.md, 404 and 422 errors
+  with the field and reason, the data loaded once and only read, engine calls serialized by a
+  lock, and OpenAPI documentation at `/docs`. New runtime dependencies fastapi 0.165.2, uvicorn
+  0.55.0 and pydantic 2.14.4, and httpx 0.29.0 for tests, all pinned exactly. The docker-e2e job
+  starts the service on the fixture with a read-only mount and checks its endpoints, and the image
+  size limit in CI is lowered from 680 to 500 MB. `make run` and the demo are unchanged.
 - Docs tests: no em or en dashes in CHANGELOG.md and docs/adr/, and every relative link and
   heading anchor in README.md, CHANGELOG.md and docs/adr/ resolves.
 
