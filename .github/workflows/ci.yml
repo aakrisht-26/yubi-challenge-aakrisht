@@ -297,5 +297,12 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8000/explain/NOPE?asof=2025-02-18")
           test "$code" -eq 404 || { echo "::error::expected 404 for an unknown ISIN, got $code"; exit 1; }
           curl -sf http://localhost:8000/docs > /dev/null
+          rid=$(curl -sf -D - -o /dev/null -H 'X-Request-ID: ci-trace-1' http://localhost:8000/health \
+            | tr -d '\r' | sed -n 's/^[Xx]-[Rr]equest-[Ii][Dd]: //p')
+          test "$rid" = "ci-trace-1" || { echo "::error::X-Request-ID not echoed: '$rid'"; exit 1; }
+          curl -sf http://localhost:8000/metrics > metrics.txt
+          grep -E '^ive_http_requests_total\{method="GET",endpoint="/health",status="200"\} [0-9]+$' metrics.txt
+          grep -q '^ive_http_request_duration_seconds_bucket{method="POST",endpoint="/value",le="+Inf"} 1$' metrics.txt
+          docker logs ive-serve 2>/dev/null | grep '"request_id":"ci-trace-1"' | python3 -c 'import json, sys; line = json.loads(sys.stdin.readline()); assert line["status"] == 200 and line["path"] == "/health", line; print(line)'
           docker rm -f ive-serve
-          echo "| REST service (health, value, check-quote, 404, /docs) | ok |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| REST service (health, value, check-quote, 404, /docs, X-Request-ID, /metrics, JSON access log) | ok |" >> "$GITHUB_STEP_SUMMARY"

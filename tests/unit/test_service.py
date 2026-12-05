@@ -193,7 +193,14 @@ def test_concurrent_requests_give_the_same_answer_as_sequential_ones(client: Tes
 
 def test_openapi_documents_every_endpoint(client: TestClient) -> None:
     spec = client.get("/openapi.json").json()
-    assert set(spec["paths"]) == {"/health", "/bonds", "/value", "/explain/{isin}", "/check-quote"}
+    assert set(spec["paths"]) == {
+        "/health",
+        "/bonds",
+        "/value",
+        "/explain/{isin}",
+        "/check-quote",
+        "/metrics",
+    }
     assert client.get("/docs").status_code == 200
 
 
@@ -212,17 +219,29 @@ def test_data_directory_is_not_written(tmp_path: Path) -> None:
 
 
 def test_serve_command_binds_the_requested_host_and_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    import logging
+
     import uvicorn
 
     from ivengine import cli
+    from ivengine.observability import ACCESS_LOGGER
 
     seen: dict[str, Any] = {}
 
-    def fake_run(app: Any, host: str, port: int, log_level: str) -> None:
-        seen.update(app=app, host=host, port=port)
+    def fake_run(app: Any, host: str, port: int, **kwargs: Any) -> None:
+        seen.update(app=app, host=host, port=port, **kwargs)
 
+    access = logging.getLogger(ACCESS_LOGGER)
+    saved = (list(access.handlers), access.propagate, access.level)
     monkeypatch.setattr(uvicorn, "run", fake_run)
-    code = cli.main(["serve", "--data", str(FIXTURE), "--host", "0.0.0.0", "--port", "8123"])
+    try:
+        code = cli.main(["serve", "--data", str(FIXTURE), "--host", "0.0.0.0", "--port", "8123"])
+        # uvicorn's plain access log is off; the JSON access log goes to stdout instead.
+        assert seen["access_log"] is False
+        assert access.propagate is False and access.handlers
+    finally:
+        access.handlers[:] = saved[0]
+        access.propagate, access.level = saved[1], saved[2]
     assert code == 0
     assert (seen["host"], seen["port"]) == ("0.0.0.0", 8123)
     assert TestClient(seen["app"]).get("/health").json()["status"] == "ok"
