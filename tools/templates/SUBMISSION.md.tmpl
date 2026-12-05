@@ -20,13 +20,14 @@
 ## 3. User Interface Design wherever applicable
 
 - CLI: `validate`, `value`, `check-quote`, `explain`, `demo`, `backtest`, `bench`; `--set` overrides settings.
-- REST: `ivengine serve` (FastAPI): `/value`, `/explain`, `/check-quote`, `/bonds`, `/health`, OpenAPI at `/docs`.
-- `report.html` (offline): valuations, fan charts, calibration, coverage by staleness, event windows, quote check; plus CSV and JSON outputs.
+- REST: `ivengine serve`: `/value`, `/explain`, `/check-quote`, `/metrics`, OpenAPI at `/docs`.
+- `report.html` (offline): valuations, fan charts, calibration, coverage by staleness, event windows, quote check; plus CSV and JSON.
+- Hosted report https://aakrisht-26.github.io/yubi-challenge-aakrisht/ and image `ghcr.io/aakrisht-26/yubi-ive`.
 
 ## 4. System Architecture & Technical Approach
 
 - **Formulation:** yield = risk-free curve + spread (effective annual); spread = surface (rating, sector, seniority, tenor, rolled by rating-band level indices) + shrunk issuer effect + decayed bond residual. Interval ŝ ± q·σ̂·m, q the ⌈(n+1)(1-α)⌉-th of n scores of the bond's staleness group: split conformal gives 1-α ≤ P(cover) ≤ 1-α+1/(n+1) under exchangeability. A stress factor m and adaptive conformal inference handle drift (long-run guarantee, Gibbs and Candes 2021, not per day).
-- **Algorithms:** padded cash-flow arrays price {{bm_100000_clean_price}} bonds/s; profiled Nelson-Siegel searches only lambda; ridge plus PAV keeps spreads monotone in rating; outliers are rejected unless another print of the issuer corroborates them; daily fits are memoized.
+- **Algorithms:** padded cash-flow arrays price {{bm_100000_clean_price}} bonds/s; profiled Nelson-Siegel searches only lambda; ridge plus PAV keeps spreads monotone in rating; outliers are rejected unless the issuer's other prints corroborate them; daily fits are memoized.
 
 ## 5. Invariants, Concurrency & Edge Conditions
 
@@ -38,7 +39,7 @@
 
 - **Results** on a seeded synthetic market whose ground truth the engine never reads (hold-outs, days 70 to 259). Coverage at 50 / 90 / 99%: baseline {{cov_baseline_0.5}} / {{cov_baseline_0.9}} / {{cov_baseline_0.99}} (90% day-bootstrap {{boot_baseline_0.9}}), calm {{cov_calm_0.5}} / {{cov_calm_0.9}} / {{cov_calm_0.99}}; >60-day bonds {{gcov_baseline_>60}}, never-traded {{gcov_baseline_never}}. MAE hier vs last_spread: baseline {{mae_baseline}} vs {{cmp_baseline_last_spread_mae}} bp, calm {{mae_calm}} vs {{cmp_calm_last_spread_mae}} bp; hier wins all {{n_scenarios}} scenarios (DM p ≤ {{max_dm_p}}).
 - **Generalization:** {{gen_n_variants}} unseen variants, 3 new seeds each: 90% coverage {{gen_variant_cov_min}} to {{gen_variant_cov_max}} per variant, {{gen_seed_cov_min}} to {{gen_seed_cov_max}} per seed; hier best except issuer_repricing (MAE {{gen_rep_mae}} vs last_spread {{gen_rep_ls_mae}} bp).
-- **Latency** at {{eng_10000_live}} bonds: cold `value()` {{eng_10000_value_cold_p50}} s, warm p50 / p99 {{eng_10000_value_warm_p50}} / {{eng_10000_value_warm_p99}} ms, `holdout()` {{eng_10000_holdout_per_day_p50}} ms per day; laptop on mains power, {{env_cpu_model}}, Python {{env_python}}.
+- **Latency** at {{eng_10000_live}} bonds: cold `value()` {{eng_10000_value_cold_p50}} s, warm p50 / p99 {{eng_10000_value_warm_p50}} / {{eng_10000_value_warm_p99}} ms, `holdout()` {{eng_10000_holdout_per_day_p50}} ms per day; laptop, {{env_cpu_model}}, Python {{env_python}}.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 

@@ -4,6 +4,46 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-06
+
+Distribution and operations on top of v1.1.0: a hosted sample report, a prebuilt image, a dev
+container and observability for the REST service. The valuation engine, its defaults and every
+validation number are unchanged.
+
+### Added
+
+- GitHub Pages: the `pages` workflow builds the image on every push to main, runs the default
+  demo and publishes its `report.html` and `summary.json` with an index page
+  (`site/index.html`) at https://aakrisht-26.github.io/yubi-challenge-aakrisht/. Only its deploy
+  job has `pages: write` and `id-token: write`. README links the report.
+- Release workflow on `v*-submission` tags: checks the tag against the package version, builds
+  the image with OCI labels (source, revision, version, licenses), pushes it to
+  `ghcr.io/aakrisht-26/yubi-ive` (only that job has `packages: write`), builds the wheel and sdist
+  with `uv build`, and creates the GitHub release with this file's section
+  (`tools/release_notes.py`, with unit tests), the image digest and both files.
+- `.devcontainer/` for VS Code Dev Containers and GitHub Codespaces: the runtime image's
+  digest-pinned Python base, uv 0.11.26 from its digest-pinned image, git and make, the Python and
+  Ruff extensions, and `uv sync --frozen` after creation. A CI job builds it and runs that command
+  and the smoke tests in it. README has an "Open in GitHub Codespaces" badge.
+- REST service observability without new dependencies (`src/ivengine/observability.py`): an
+  `X-Request-ID` header on every response (a safe client ID is kept, otherwise one is generated),
+  a JSON 500 with the ID for unhandled errors, one JSON access line per request on stdout
+  (request ID, method, path, route template, status, latency in ms) in place of uvicorn's text
+  access log, and `GET /metrics` with request counts and a latency histogram per endpoint in the
+  Prometheus text format. Documented in README and docs/outputs.md; the docker-e2e job checks the
+  header, the metrics and the access log in the container.
+- CONTRIBUTING.md: setup with uv on Windows and Linux, fast and slow tests, rendering the docs,
+  commit conventions and a pull request checklist.
+- Architecture tests for the workflows: every action pinned to a full commit SHA, read-only
+  default permissions, and write permissions granted to one job each.
+
+### Changed
+
+- Package version 1.1.0 -> 1.2.0.
+- SUBMISSION.md: one line for the hosted report and the image, `/metrics` in the REST line in
+  place of `/bonds` and `/health`, and four phrases shortened to stay
+  within the word limits.
+
 ## [1.1.0] - 2026-12-06
 
 Presentation, decision records and supply-chain checks on top of v1.0.0. The valuation engine,
@@ -80,5 +120,6 @@ The challenge submission, frozen at commit e7ac31f (tag `v1.0-submission`).
   `INTERVAL_BOUND_INVALID` flag, PowerShell commands, and every doc number rendered from one set
   of output files by `tools/render_docs.py`.
 
+[1.2.0]: https://github.com/aakrisht-26/yubi-challenge-aakrisht/compare/v1.1.0-submission...v1.2.0-submission
 [1.1.0]: https://github.com/aakrisht-26/yubi-challenge-aakrisht/compare/v1.0-submission...v1.1.0-submission
 [1.0.0]: https://github.com/aakrisht-26/yubi-challenge-aakrisht/tree/v1.0-submission
