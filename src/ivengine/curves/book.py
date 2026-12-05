@@ -32,13 +32,17 @@ class CurveBook:
 
     Each quote is converted to an effective annual yield with its own compounding frequency
     before fitting: eay = (1 + y/f)^f - 1. The fit for a quote date uses only that date's quotes.
+    A quote whose effective annual yield is not a finite double (a yield so large that the
+    compounding overflows) carries no usable information and is left out of the fit.
     """
 
     def __init__(self, quotes: pd.DataFrame, config: CurveConfig) -> None:
         self.config = config
         q = quotes
         f = q["compounding_freq"].to_numpy(dtype=np.float64)
-        eay = np.expm1(f * np.log1p(q["yield"].to_numpy(dtype=np.float64) / f))
+        with np.errstate(over="ignore"):
+            eay = np.expm1(f * np.log1p(q["yield"].to_numpy(dtype=np.float64) / f))
+        usable = np.isfinite(eay)
         dates = [d.date() for d in pd.to_datetime(q["quote_date"])]
         self._quotes: dict[dt.date, tuple[np.ndarray, np.ndarray]] = {}
         tenors = q["tenor_years"].to_numpy(dtype=np.float64)
@@ -46,7 +50,8 @@ class CurveBook:
         for i, d in enumerate(dates):
             order.setdefault(d, []).append(i)
         for d, idx in order.items():
-            self._quotes[d] = (tenors[idx], eay[idx])
+            keep = [i for i in idx if usable[i]]
+            self._quotes[d] = (tenors[keep], eay[keep])
         self.quote_dates: tuple[dt.date, ...] = tuple(sorted(self._quotes))
         self._fits: dict[dt.date, CurveFit | None] = {}
 

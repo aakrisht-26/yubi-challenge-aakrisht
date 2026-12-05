@@ -41,22 +41,33 @@ _SMALL_X = 1e-6
 _SSE_FLOOR = 1e-24
 
 
+def _ratio(tau: FloatArray, lam: FloatArray | float) -> FloatArray:
+    """tau / lambda. It may overflow to inf for an absurd tenor; the loadings at inf are their
+    exact limits (l1 = l2 = 0), so the overflow is harmless and not reported."""
+    with np.errstate(over="ignore"):
+        out: FloatArray = np.asarray(tau, dtype=np.float64) / lam
+    return out
+
+
 def _l1_l2(x: FloatArray) -> tuple[FloatArray, FloatArray]:
     x = np.asarray(x, dtype=np.float64)
     small = x < _SMALL_X
     xs = np.where(small, 1.0, x)
-    l1 = np.where(small, 1.0 - x / 2.0 + x * x / 6.0, -np.expm1(-xs) / xs)
-    l2 = np.where(small, x / 2.0 - x * x / 3.0, l1 - np.exp(-xs))
+    # The series is evaluated on small arguments only (np.where computes both branches, and
+    # x * x overflows for a huge tenor even though that branch is not selected).
+    xm = np.where(small, x, 0.0)
+    l1 = np.where(small, 1.0 - xm / 2.0 + xm * xm / 6.0, -np.expm1(-xs) / xs)
+    l2 = np.where(small, xm / 2.0 - xm * xm / 3.0, l1 - np.exp(-xs))
     return l1, l2
 
 
 def loadings(tau: FloatArray, lambdas: tuple[float, ...]) -> FloatArray:
     """Design matrix (n, 3) for NS or (n, 4) for NSS."""
     t = np.asarray(tau, dtype=np.float64)
-    l1, l2 = _l1_l2(t / lambdas[0])
+    l1, l2 = _l1_l2(_ratio(t, lambdas[0]))
     cols = [np.ones_like(t), l1, l2]
     if len(lambdas) == 2:
-        cols.append(_l1_l2(t / lambdas[1])[1])
+        cols.append(_l1_l2(_ratio(t, lambdas[1]))[1])
     return np.column_stack(cols)
 
 
@@ -93,7 +104,7 @@ def _wls(x: FloatArray, y: FloatArray, w: FloatArray, ridge: float) -> tuple[Flo
 
 def _grid_design(tau: FloatArray, lam_grid: FloatArray) -> FloatArray:
     """NS design matrices for every lambda in the grid, shape (G, n, 3)."""
-    l1, l2 = _l1_l2(tau[None, :] / lam_grid[:, None])
+    l1, l2 = _l1_l2(_ratio(tau[None, :], lam_grid[:, None]))
     return np.stack([np.ones_like(l1), l1, l2], axis=-1)
 
 
@@ -142,7 +153,7 @@ def _fit_nss(
 ) -> tuple[FloatArray, tuple[float, float], float]:
     """Svensson fit over a coarse grid of (lam1, lam2) pairs with lam2 >= ~2.4 lam1 (batched)."""
     grid = np.geomspace(cfg.lambda_min, cfg.lambda_max, 12)
-    l1, l2 = _l1_l2(tau[None, :] / grid[:, None])  # (12, n)
+    l1, l2 = _l1_l2(_ratio(tau[None, :], grid[:, None]))  # (12, n)
     i1, i2 = np.triu_indices(len(grid), k=2)
     pairs = [(float(grid[a]), float(grid[b])) for a, b in zip(i1, i2, strict=True)]
     x = np.stack([np.ones((len(i1), len(tau))), l1[i1], l2[i1], l2[i2]], axis=-1)  # (P, n, 4)
