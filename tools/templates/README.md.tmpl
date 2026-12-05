@@ -58,6 +58,7 @@ The design choices behind them are recorded in [docs/adr/](docs/adr/README.md).
 - [Documentation and known limitations](#documentation-and-known-limitations)
 - [Decision records](#decision-records)
 - [License](#license)
+- [Contributing](CONTRIBUTING.md): development setup, tests and the pull request checklist
 
 ## Quick start
 
@@ -510,6 +511,8 @@ pins stay exact for reproducibility; advisories are reviewed by hand from the jo
 - [docs/adr/](docs/adr/README.md): decision records for the main design choices.
 - [SUBMISSION.md](SUBMISSION.md): the challenge write-up.
 - [CHANGELOG.md](CHANGELOG.md): release history.
+- [CONTRIBUTING.md](CONTRIBUTING.md): development setup, tests, rendering the docs, commit
+  conventions and the pull request checklist.
 
 Known limitations (measured; details in docs/methodology.md):
 
