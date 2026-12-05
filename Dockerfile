@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # IVE runtime image. Base images are pinned by digest; Python dependencies come from uv.lock.
 #
 # Two stages: the builder resolves the locked environment into /app/.venv with uv (cache kept in a
