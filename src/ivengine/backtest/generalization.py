@@ -233,6 +233,19 @@ class GenConfig:
     seeds: tuple[int, ...] = GEN_SEEDS
     backtest: BacktestConfig = field(default_factory=BacktestConfig)
     """Start day, level grid and bootstrap settings; its engine config is the default one."""
+    issuers: int | None = None
+    horizon_days: int | None = None
+    """Smaller markets for tests; applied before the variant (a variant's own setting wins)."""
+
+    def base_sim(self) -> SimConfig:
+        base = SimConfig()
+        if self.issuers is not None:
+            base = _issuers(base, count=self.issuers)
+        if self.horizon_days is not None:
+            base = dataclasses.replace(
+                base, calendar=dataclasses.replace(base.calendar, horizon_days=self.horizon_days)
+            )
+        return base
 
 
 def _rename_sectors(root: Path) -> None:
@@ -286,7 +299,7 @@ def run_one(name: str, seed: int, cfg: GenConfig) -> dict[str, Any]:
     engine_cfg = bt.engine_config()
     with tempfile.TemporaryDirectory(prefix="ive_gen_") as tmp:
         root = Path(tmp)
-        run_simulation(root, seed=seed, scenario="baseline", config=var.sim(SimConfig()))
+        run_simulation(root, seed=seed, scenario="baseline", config=var.sim(cfg.base_sim()))
         if var.rename_sectors:
             _rename_sectors(root)
         market, report = load_market_data(root)
