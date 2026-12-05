@@ -189,6 +189,28 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  devcontainer:
+    name: devcontainer (build, uv sync --frozen, smoke)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the dev container image
+        run: docker build -t ive-devcontainer .devcontainer
+      - name: Run the postCreateCommand and a smoke test in it
+        run: |
+          # The workspace is mounted as in Codespaces; the runner's uid owns the checkout.
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e UV_CACHE_DIR=/tmp/uv-cache             -v "$PWD:/workspaces/repo" -w /workspaces/repo ive-devcontainer bash -c '
+              set -e
+              uv --version
+              git --version
+              uv sync --frozen
+              uv run ivengine --version
+              uv run ruff --version
+              uv run pytest -q tests/unit/test_smoke.py
+            '
+          echo "| dev container (build, uv sync --frozen, smoke tests) | ok |" >> "$GITHUB_STEP_SUMMARY"
+
   docker-e2e:
     name: docker-e2e (make run, evaluator path, cold, timed)
     runs-on: ubuntu-24.04

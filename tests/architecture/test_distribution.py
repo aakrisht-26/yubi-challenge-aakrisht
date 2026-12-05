@@ -106,3 +106,25 @@ def test_release_image_carries_the_oci_labels_and_checks_the_tag_against_the_ver
         assert f'--label "org.opencontainers.image.{key}=' in body, key
     assert '"v${version}-submission"' in body
     assert "uv build" in jobs(WORKFLOWS / "release.yml")["dist"]
+
+
+def _from_lines(path: Path) -> list[str]:
+    return re.findall(r"^FROM (\S+)", path.read_text(encoding="utf-8"), flags=re.MULTILINE)
+
+
+def test_dev_container_uses_the_runtime_base_images_and_the_ci_uv_version() -> None:
+    import json
+
+    runtime = set(_from_lines(ROOT / "Dockerfile"))
+    dev = _from_lines(ROOT / ".devcontainer" / "Dockerfile")
+    assert dev and set(dev) <= runtime
+    assert all(re.search(r"@sha256:[0-9a-f]{64}$", ref) for ref in dev)
+    ci_uv = re.search(r'UV_VERSION: "([^"]+)"', (WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    assert ci_uv is not None
+    assert any(ref.startswith(f"ghcr.io/astral-sh/uv:{ci_uv.group(1)}@") for ref in dev)
+    cfg = json.loads((ROOT / ".devcontainer" / "devcontainer.json").read_text(encoding="utf-8"))
+    assert cfg["postCreateCommand"] == "uv sync --frozen"
+    assert {"ms-python.python", "charliermarsh.ruff"} <= set(
+        cfg["customizations"]["vscode"]["extensions"]
+    )
+    assert "devcontainer" in jobs(WORKFLOWS / "ci.yml")

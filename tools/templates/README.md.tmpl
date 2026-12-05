@@ -9,6 +9,7 @@ measured on hold-out trades.
 ![Tests: {{test_total}}](https://img.shields.io/badge/tests-{{test_total}}-brightgreen)
 ![Coverage: {{ci_coverage}}%](https://img.shields.io/badge/coverage-{{ci_coverage}}%25-brightgreen)
 [![Pages](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/pages.yml/badge.svg?branch=main)](https://aakrisht-26.github.io/yubi-challenge-aakrisht/)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/aakrisht-26/yubi-challenge-aakrisht)
 
 **[View the sample report](https://aakrisht-26.github.io/yubi-challenge-aakrisht/)**: the `report.html` of the
 default demo, rebuilt in the Docker image and published to GitHub Pages on every push to main.
@@ -403,6 +404,12 @@ come from the docker-e2e job logs and are recorded in `tools/ci_runs.json`.
 
 {{test_total}} tests: unit ({{test_unit}}), invariants with Hypothesis ({{test_invariants}}), edge ({{test_edge}}), adversarial ({{test_adversarial}}), parity ({{test_parity}})
 and architecture ({{test_architecture}}). CI combines coverage from the three test jobs and fails under 95%.
+
+`.devcontainer/` defines a development container for VS Code Dev Containers and GitHub
+Codespaces (badge at the top): the runtime image's digest-pinned Python 3.12 base, uv 0.11.26
+from its digest-pinned image, git and make, the Python and Ruff extensions, and
+`uv sync --frozen` as the post-create command. The CI job `devcontainer` builds it and runs that
+command and the smoke tests in it.
 
 The same quality gates can run before every commit: `.pre-commit-config.yaml` defines local hooks
 only (`ruff check`, `ruff format --check` and `mypy src`, each through `uv run --frozen`), so no
