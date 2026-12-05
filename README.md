@@ -6,7 +6,7 @@ measured on hold-out trades.
 [![CI](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/ci.yml?query=branch%3Amain)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![Tests: 686](https://img.shields.io/badge/tests-686-brightgreen)
+![Tests: 687](https://img.shields.io/badge/tests-687-brightgreen)
 ![Coverage: 97%](https://img.shields.io/badge/coverage-97%25-brightgreen)
 [![Pages](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/workflows/pages.yml/badge.svg?branch=main)](https://aakrisht-26.github.io/yubi-challenge-aakrisht/)
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/aakrisht-26/yubi-challenge-aakrisht)
@@ -34,9 +34,9 @@ never sees that ground truth.
 | 90% coverage, illiquid bonds (last trade more than 60 business days before, or never traded) | 0.929 (day-bootstrap 95% [0.890, 0.963], 198 hold-outs) |
 | hold-out MAE, baseline | 6.73 bp, against 10.54 bp (last spread) and 20.35 bp (rating x tenor matrix); lower than last spread in all 8 scenarios, DM p <= 3e-04 |
 | QuantLib 1.44 parity | 3,400 generated bonds: schedules exact, clean price within 1e-9 per 100, yield within 1e-10 |
-| `make run` (cold build plus demo) | 25.7 to 35.7 s on GitHub runners (limit 3 minutes) |
+| `make run` (cold build plus demo) | 32.3 to 37.3 s on GitHub runners (limit 3 minutes) |
 | unseen market variants | 13 variants, 3 new seeds each: 90% coverage 0.889 to 0.906 per variant |
-| tests | 686, combined line coverage 97% in CI |
+| tests | 687, combined line coverage 97% in CI |
 
 Coverage and MAE are hold-out figures on business days 70 to 259 of the simulated baseline market
 (seed 20261206); the variants use seeds never seen in development. Every table is in
@@ -46,6 +46,7 @@ The design choices behind them are recorded in [docs/adr/](docs/adr/README.md).
 ## Contents
 
 - [Quick start](#quick-start)
+- [Run without building](#run-without-building)
 - [Evaluating your own data](#evaluating-your-own-data)
 - [Run as a service](#run-as-a-service)
 - [Architecture](#architecture)
@@ -85,8 +86,8 @@ below come from that suite.
 
 Runtime on GitHub `ubuntu-24.04` runners, from a cold Docker state (images removed and the build
 cache pruned, so the base images, the uv image and every wheel are downloaded): `make run` took
-25.7 to 35.7 s and the demo itself 13.1 to 20.7 s
-over 2 CI runs of commit 2bdce8d (runs 47573515147 and 47573519575; limit in the PDF: 3
+32.3 to 37.3 s and the demo itself 13.5 to 14.9 s
+over 2 CI runs of commit 4a497db (runs 47579601340 and 47579605188; limit in the PDF: 3
 minutes). These times assume a data-centre network. Most of a cold build is downloading, so on a
 slow connection the download dominates: on a residential link of about 70 KB/s a local cold build
 took 1361 s, of which 287 s pulling the uv image and 873 s downloading wheels. Pulling the two base
@@ -117,6 +118,36 @@ docker run --rm -v "${PWD}\out:/app/out" yubi-ive:local
 
 Open `out/report.html` (one offline file). Without Docker: `uv sync --frozen` then
 `uv run ivengine demo`. The image at the top of this page is the report's fan-chart section.
+
+## Run without building
+
+The release workflow publishes the image to the GitHub Container Registry as
+`ghcr.io/aakrisht-26/yubi-ive`. Pull it by digest, which names exactly one image (a tag can be
+moved, a digest cannot):
+
+    docker pull ghcr.io/aakrisht-26/yubi-ive@sha256:c4ff3764b6281f9407a4d1151db11cca9a66c8d391c2c37e061cfcf4ce9bb871
+    docker run --rm ghcr.io/aakrisht-26/yubi-ive@sha256:c4ff3764b6281f9407a4d1151db11cca9a66c8d391c2c37e061cfcf4ce9bb871
+    mkdir -p out
+    docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)/out:/app/out" ghcr.io/aakrisht-26/yubi-ive@sha256:c4ff3764b6281f9407a4d1151db11cca9a66c8d391c2c37e061cfcf4ce9bb871
+
+Windows PowerShell:
+
+```powershell
+$IMAGE = "ghcr.io/aakrisht-26/yubi-ive@sha256:c4ff3764b6281f9407a4d1151db11cca9a66c8d391c2c37e061cfcf4ce9bb871"
+docker pull $IMAGE
+docker run --rm $IMAGE
+New-Item -ItemType Directory -Force out | Out-Null
+docker run --rm -v "${PWD}\out:/app/out" $IMAGE
+docker run --rm -v "C:\path\to\data:/data:ro" -v "${PWD}\out:/app/out" $IMAGE value --data /data --asof 2025-06-30 --out /app/out
+docker run --rm -p 8000:8000 -v "C:\path\to\data:/data:ro" $IMAGE serve --data /data --host 0.0.0.0
+```
+
+The first `docker run` is the demo of `make run` without the build; every other command in this
+README works with the image reference in place of `yubi-ive:local`. This digest was built by the
+release workflow (run [47580021663](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/runs/47580021663)) from commit 3a7c271, whose `src/`, `pyproject.toml`, `uv.lock`
+and `Dockerfile` are those of the submission; its labels record the source, revision, version
+(1.2.0) and license (`docker inspect`). The image built from the `v1.2.0-submission` tag itself is
+tagged `1.2.0`, and its digest is in the release notes.
 
 ## Evaluating your own data
 
@@ -422,8 +453,8 @@ come from the docker-e2e job logs and are recorded in `tools/ci_runs.json`.
     uv run pytest -q -m slow           # backtest, bench, demo, long properties (two CI jobs)
     uv run pytest tests/parity -q      # QuantLib 1.44 parity
 
-686 tests: unit (512), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
-and architecture (23). CI combines coverage from the three test jobs and fails under 95%.
+687 tests: unit (512), invariants with Hypothesis (16), edge (77), adversarial (11), parity (47)
+and architecture (24). CI combines coverage from the three test jobs and fails under 95%.
 
 `.devcontainer/` defines a development container for VS Code Dev Containers and GitHub
 Codespaces (badge at the top): the runtime image's digest-pinned Python 3.12 base, uv 0.11.26

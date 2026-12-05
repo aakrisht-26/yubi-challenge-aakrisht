@@ -32,6 +32,8 @@ validation number are unchanged.
   access log, and `GET /metrics` with request counts and a latency histogram per endpoint in the
   Prometheus text format. Documented in README and docs/outputs.md; the docker-e2e job checks the
   header, the metrics and the access log in the container.
+- README "Run without building": docker and PowerShell commands for the published image
+  `ghcr.io/aakrisht-26/yubi-ive`, pinned by digest (built by the release workflow from 3a7c271).
 - CONTRIBUTING.md: setup with uv on Windows and Linux, fast and slow tests, rendering the docs,
   commit conventions and a pull request checklist.
 - Architecture tests for the workflows: every action pinned to a full commit SHA, read-only

@@ -46,6 +46,7 @@ The design choices behind them are recorded in [docs/adr/](docs/adr/README.md).
 ## Contents
 
 - [Quick start](#quick-start)
+- [Run without building](#run-without-building)
 - [Evaluating your own data](#evaluating-your-own-data)
 - [Run as a service](#run-as-a-service)
 - [Architecture](#architecture)
@@ -117,6 +118,36 @@ docker run --rm -v "${PWD}\out:/app/out" yubi-ive:local
 
 Open `out/report.html` (one offline file). Without Docker: `uv sync --frozen` then
 `uv run ivengine demo`. The image at the top of this page is the report's fan-chart section.
+
+## Run without building
+
+The release workflow publishes the image to the GitHub Container Registry as
+`ghcr.io/aakrisht-26/yubi-ive`. Pull it by digest, which names exactly one image (a tag can be
+moved, a digest cannot):
+
+    docker pull ghcr.io/aakrisht-26/yubi-ive@sha256:c4ff3764b6281f9407a4d1151db11cca9a66c8d391c2c37e061cfcf4ce9bb871
+    docker run --rm ghcr.io/aakrisht-26/yubi-ive@sha256:c4ff3764b6281f9407a4d1151db11cca9a66c8d391c2c37e061cfcf4ce9bb871
+    mkdir -p out
+    docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)/out:/app/out" ghcr.io/aakrisht-26/yubi-ive@sha256:c4ff3764b6281f9407a4d1151db11cca9a66c8d391c2c37e061cfcf4ce9bb871
+
+Windows PowerShell:
+
+```powershell
+$IMAGE = "ghcr.io/aakrisht-26/yubi-ive@sha256:c4ff3764b6281f9407a4d1151db11cca9a66c8d391c2c37e061cfcf4ce9bb871"
+docker pull $IMAGE
+docker run --rm $IMAGE
+New-Item -ItemType Directory -Force out | Out-Null
+docker run --rm -v "${PWD}\out:/app/out" $IMAGE
+docker run --rm -v "C:\path\to\data:/data:ro" -v "${PWD}\out:/app/out" $IMAGE value --data /data --asof 2025-06-30 --out /app/out
+docker run --rm -p 8000:8000 -v "C:\path\to\data:/data:ro" $IMAGE serve --data /data --host 0.0.0.0
+```
+
+The first `docker run` is the demo of `make run` without the build; every other command in this
+README works with the image reference in place of `yubi-ive:local`. This digest was built by the
+release workflow (run [47580021663](https://github.com/aakrisht-26/yubi-challenge-aakrisht/actions/runs/47580021663)) from commit 3a7c271, whose `src/`, `pyproject.toml`, `uv.lock`
+and `Dockerfile` are those of the submission; its labels record the source, revision, version
+(1.2.0) and license (`docker inspect`). The image built from the `v1.2.0-submission` tag itself is
+tagged `1.2.0`, and its digest is in the release notes.
 
 ## Evaluating your own data
 
