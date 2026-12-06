@@ -48,7 +48,7 @@
 
 ## 8. AI Assistance Audit Log (Mandatory)
 
-- **Tools:** Claude Code with Claude Opus 5.5 implemented the code; Claude (Opus 5.5) in a separate chat planned steps, wrote specifications and reviewed reports; QuantLib was the independent numerical reference.
+- **Tools:** I approved every step and decision and verified results; Claude (Opus 5.5) in a chat planned steps and reviewed reports; Claude Code (Opus 5.5) implemented the code; QuantLib checked numerics.
 - **Incidents:**
   - Sticky outlier rejection, found by independent review: an issuer repriced +150 bp without a rating action stayed valued at its old level indefinitely, with normal-looking intervals. The review reproduced it on a simulated market; each day was compared with a fit that never absorbed the move, so every later print was rejected. Fix: prints corroborated by the issuer's other prints enter the fit, flagged.
   - Weekend lookahead: Saturday valuations used Monday trades. A test caught it; calendar ordinals now decide inclusion.

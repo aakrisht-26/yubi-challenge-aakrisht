@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-06
+
+Wording only. The code, the engine, its defaults and every number are unchanged.
+
+### Changed
+
+- SUBMISSION.md section 8: the Tools line now states who approved, planned, implemented and
+  checked the work.
+- Package version 1.2.0 -> 1.2.1, so the release workflow's tag and version check passes.
+
 ## [1.2.0] - 2026-12-06
 
 Distribution and operations on top of v1.1.0: a hosted sample report, a prebuilt image, a dev
@@ -122,6 +132,7 @@ The challenge submission, frozen at commit e7ac31f (tag `v1.0-submission`).
   `INTERVAL_BOUND_INVALID` flag, PowerShell commands, and every doc number rendered from one set
   of output files by `tools/render_docs.py`.
 
+[1.2.1]: https://github.com/aakrisht-26/yubi-challenge-aakrisht/compare/v1.2.0-submission...v1.2.1-submission
 [1.2.0]: https://github.com/aakrisht-26/yubi-challenge-aakrisht/compare/v1.1.0-submission...v1.2.0-submission
 [1.1.0]: https://github.com/aakrisht-26/yubi-challenge-aakrisht/compare/v1.0-submission...v1.1.0-submission
 [1.0.0]: https://github.com/aakrisht-26/yubi-challenge-aakrisht/tree/v1.0-submission
